@@ -365,7 +365,7 @@ func (e *Editor) loadPreview(c *clientView, f *floatState, gen uint64, pv *ext.V
 				e.setPreview(f, key, previewContent{note: fmt.Sprintf("バッファ %d は開いていません", *pv.Buffer)}, nil, source)
 				return
 			}
-		} else if bs := e.findPath(e.absPath(pv.Path)); bs != nil && !bs.popup {
+		} else if bs := e.findPath(e.absPath(pv.Path)); bs != nil && !bs.role.forPart() {
 			open = bs.view
 		}
 		if open != nil {
@@ -472,8 +472,7 @@ func (e *Editor) setPreview(f *floatState, key string, content previewContent, o
 	case open != nil:
 		p.bs, p.owned, p.line = open, false, content.line
 	case content.note == "":
-		bs := e.newPopupBuffer(previewBufferName(content.title), content.text, content.fileType, true)
-		bs.state.Viewport = previewViewport{f: f, r: e.renderer}
+		bs := e.newPreviewBuffer(f, content.title, content.text, content.fileType)
 		if len(content.decorations) > 0 {
 			e.setPopupDecorations(bs.bufferState, content.decorations)
 		}
@@ -485,6 +484,14 @@ func (e *Editor) setPreview(f *floatState, key string, content previewContent, o
 			bs.state.SetCursor(buffer.Position{Line: min(p.line, bs.buf.LineCount()-1)})
 		}
 	}
+}
+
+// newPreviewBuffer は、部品 f のプレビューに出す、編集を禁止したファイルでないバッファを作り、プレビューの欄の表示を返す。
+// title は見出しである。
+func (e *Editor) newPreviewBuffer(f *floatState, title, text, fileType string) *bufView {
+	bs := e.newPopupBuffer(previewBufferName(title), text, fileType, true)
+	bs.place, bs.part = atPreview, viewPart{content: f.floatContent}
+	return bs
 }
 
 // previewBufferName は、プレビューのバッファの名前（ステータス行に出る）を返す。見出しが空なら決まった名前にする。
@@ -540,8 +547,7 @@ func (e *Editor) togglePreviewFocus(f *floatState) error {
 		for i := range lines {
 			lines[i] = src.buf.Line(i)
 		}
-		bs := e.newPopupBuffer(previewBufferName(p.title), strings.Join(lines, "\n"), src.fileType(), true)
-		bs.state.Viewport = previewViewport{f: f, r: e.renderer}
+		bs := e.newPreviewBuffer(f, p.title, strings.Join(lines, "\n"), src.fileType())
 		if n := bs.buf.LineCount(); n > 0 {
 			bs.state.SetCursor(buffer.Position{Line: min(max(p.line, 0), n-1)})
 		}
@@ -643,7 +649,7 @@ func (e *Editor) previewInsertKey(f *floatState, k editcmd.Key) bool {
 // 最後の行を窓の下の端に合わせる（zb）のと同じ）。上へは最初の行で止める。端では何もしない（失敗にしない）。
 // フォーカスは一覧（ファインダーの入力の行）に置いたままで、一覧のカーソルとプレビューに出すものは変えない。
 //
-// 中身を描く子の Renderer（previewViewport）のスクロールの位置を動かし、中身のカーソル（フォーカスが無ければ見えない）を
+// 中身を描く子の Renderer（previewRenderer）のスクロールの位置を動かし、中身のカーソル（フォーカスが無ければ見えない）を
 // 窓の中に入るように動かす。子の Renderer は次の描画でカーソルが窓の外ならスクロールし直すためである。
 // プレビューのために作ったバッファはそのカーソルを、開いているバッファはプレビューの側の行（previewState.anchor）を動かす。
 // 色を付ける行（grep の一致した行）は変えない。別の項目へ移ると、新しい項目の行を真ん中に置き直す（ui の drawPreview）。
@@ -654,7 +660,7 @@ func (e *Editor) scrollPreview(f *floatState, how string, n int) {
 	if !e.previewShown(f) || p.bs == nil || !slices.Contains(e.bufs, p.bs.bufferState) {
 		return
 	}
-	sub := previewViewport{f: f, r: e.renderer}.sub()
+	sub := f.previewRenderer(e.renderer)
 	if sub == nil {
 		return
 	}
@@ -728,45 +734,13 @@ func (n uniformLines) LineCount() int { return max(int(n), 1) }
 // Rows は、scroll.Lines の Rows である。
 func (uniformLines) Rows(int) int { return 1 }
 
-// previewViewport は、プレビューのバッファのページ単位のスクロール（command.State.Viewport）を、プレビューの表示領域につなぐ口である。
-type previewViewport struct {
-	f *floatState
-	r *ui.Renderer
-}
-
-// sub は、プレビューの中を描く子の Renderer を返す。まだ描いていなければ nil である。
-func (v previewViewport) sub() *ui.Renderer {
-	if c := v.f.remote; c != nil {
-		return c.r.PreviewRenderer()
+// previewRenderer は、部品 f のプレビューの中を描く子の Renderer を返す。まだ描いていなければ nil である。r は、f を出す client の Renderer で、
+// 部品の client が描く部品なら、その client の画面のものを使う。
+func (f *floatState) previewRenderer(r *ui.Renderer) *ui.Renderer {
+	if c := f.remote; c != nil {
+		r = c.r
 	}
-	return v.r.PreviewRenderer()
-}
-
-func (v previewViewport) Top() int {
-	if s := v.sub(); s != nil {
-		return s.Top()
-	}
-	return 0
-}
-
-func (v previewViewport) Rows() int {
-	if s := v.sub(); s != nil {
-		return max(s.TextRows(), 1)
-	}
-	return 1
-}
-
-func (v previewViewport) Skip() int {
-	if s := v.sub(); s != nil {
-		return s.Skip()
-	}
-	return 0
-}
-
-func (v previewViewport) SetView(top, skip, hold int) {
-	if s := v.sub(); s != nil {
-		s.SetScrollHeld(top, skip, hold)
-	}
+	return r.PreviewRenderer()
 }
 
 // readPreview は、path のファイルかディレクトリを、プレビューの中身として読む。イベントループの外で呼ぶ。

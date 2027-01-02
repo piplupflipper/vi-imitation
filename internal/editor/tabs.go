@@ -23,20 +23,12 @@ func (e *Editor) addTab(bs *bufView) {
 	c := e.view
 	i := slices.Index(c.tabs, e.tab())
 	c.tabs = slices.Insert(c.tabs, i+1, bs)
-	c.own(bs)
+	bs.place, bs.part = atTab, viewPart{}
+	if bs.client != c {
+		bs.bind(e, c)
+	}
 	// 画面に出さないバッファを利用者がタブにしたら、保存の後に閉じる扱いを外す（FR-109。基本設計 4.4）。
 	bs.offscreen = false
-}
-
-// own は、c をバッファ bs の持ち主にし、bs の State のうち client に依存するものを c のものにする。タブの並び（tabs）は変えない。
-// バッファが client のタブになるときと、タブが別の client へ移るときに、そのバッファでキーを受ける前に必ず呼ぶ。
-//
-//   - ページ単位のスクロール（command.State.Viewport）は、c の描画の部品につなぐ
-//   - 受けたキーは、c が記録している途中のマクロ（recorder）に入れる。別の client から移ったバッファのキーは、元の client の記録に入らない
-func (c *clientView) own(bs *bufView) {
-	bs.owner = c
-	bs.state.Viewport = viewport{r: c.v.renderer}
-	bs.state.AttachRecorder(c.recorder)
 }
 
 // newTab は、名前の無い空のバッファを作り、カーソルのあるタブの右に新しいタブとして開いて、そのタブへ移る（:tab.new。FR-151）。
@@ -159,7 +151,7 @@ func (e *Editor) removeTab(bs *bufView) {
 		}
 	}
 	c.tabs = slices.Delete(c.tabs, i, i+1)
-	bs.owner = nil
+	bs.place = atNowhere
 }
 
 // closeBufferState は、バッファ bs を閉じる（FR-64）。タブなら持ち主の client のタブから外し、拡張機能へ buffer/close を送り、

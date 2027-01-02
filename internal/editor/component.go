@@ -713,7 +713,7 @@ func (e *Editor) paneOpenRequest(ev *exthost.PaneOpenRequest, w *windowWait) {
 	f.base = e.cur
 	f.shownTab = e.tab()
 	f.shownPath = f.shownTab.path
-	e.bindViewports(f)
+	f.placeViews()
 	e.panes = append(e.panes, f)
 	e.windowOpened(w, f)
 	e.startConsoleInsert(f)

@@ -78,7 +78,7 @@ func (e *Editor) openFloat(f *floatState) {
 	}
 	f.base = e.cur
 	f.anchor = e.cur.state.Cursor()
-	e.bindViewports(f)
+	f.placeViews()
 	focus := f.focused
 	f.focused = false
 	e.float = f

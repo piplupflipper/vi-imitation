@@ -144,7 +144,7 @@ func (bs *bufferState) clearFolds() {
 // 見比べの間は、見比べの組の表である（もう片側だけに範囲があるときも返す）。
 //
 // req: FR-465, FR-507
-func (e *Editor) shownFolds(bs *bufferState) *fold.Table {
+func (bs *bufferState) shownFolds() *fold.Table {
 	t := bs.folds
 	if bs.diffFolds != nil {
 		t = bs.diffFolds
@@ -155,16 +155,16 @@ func (e *Editor) shownFolds(bs *bufferState) *fold.Table {
 	return t
 }
 
-// stateFolds は、State st のバッファ bs の折りたたみの表を返す口（command.State.Folds）を返す。
-// 表示領域が client の画面のバッファでない State（ポップアップとプレビューの中）では nil を返す。
+// stateFolds は、表示 v の State st へ折りたたみの表を渡す口（command.State.Folds）を返す。
+// 表示領域が client の画面のバッファでない表示（ポップアップとプレビューの中）では nil を返す。
 // 処理中の Feed がバッファへ適用した変更（State.PendingChanges）で、範囲を先にずらしてから返す（shiftAllFolds）。
 // 使える範囲が 1 つも無い（Empty）間もずらす。編集で 2 行に満たなくなった閉じた範囲は、続く編集で行が増えると、閉じたまま戻るためである。
-func (e *Editor) stateFolds(bs *bufferState, st *command.State) func() *fold.Table {
+func (v *bufView) stateFolds(st *command.State) func() *fold.Table {
 	return func() *fold.Table {
-		if bs.folds == nil && bs.diffFolds == nil || !onScreen(st) {
+		if v.folds == nil && v.diffFolds == nil || !v.onScreen() {
 			return nil
 		}
-		bs.shiftPendingFolds(st)
-		return e.shownFolds(bs)
+		v.shiftPendingFolds(st)
+		return v.shownFolds()
 	}
 }

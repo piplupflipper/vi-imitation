@@ -71,7 +71,7 @@ func (h *harness) wrapState() (w wrapState) {
 		f := h.floatInLoop()
 		out := f.con.out
 		vp, st := out.state.Viewport, out.state
-		w.top, w.skip, w.cursor, w.last = vp.Top(), vp.(consoleOutViewport).Skip(), st.Cursor(), out.buf.LineCount()-1
+		w.top, w.skip, w.cursor, w.last = vp.Top(), vp.Skip(), st.Cursor(), out.buf.LineCount()-1
 		w.row, w.rows = h.e.consoleRow(out, w.cursor)
 		w.high = vp.Rows()
 		w.reading, w.held = f.readingTail(), f.followHeld

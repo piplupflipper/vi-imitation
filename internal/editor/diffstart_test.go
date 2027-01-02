@@ -365,7 +365,7 @@ func TestCreatedBufferDisposeLastWindow(t *testing.T) {
 		h.e.enter(bs)
 		c := h.e.view
 		c.tabs = slices.DeleteFunc(c.tabs, func(o *bufView) bool { return o == a })
-		a.owner = nil
+		a.place = atNowhere
 		id = uint64(bs.id)
 	})
 	h.keys(fmt.Sprintf(":fake.headdiff dispose %d<CR>", id))
@@ -615,12 +615,12 @@ func TestDiffStartAdoptStale(t *testing.T) {
 	var buf *bufView
 	h.e.do(func() {
 		buf = h.e.diff.pending.buf.view
-		buf.owner = h.clients()[0]
+		buf.place = atTab
 	})
 	term := &exitTerm{fakeTerm: newFakeTerm()}
 	h.peers = append(h.peers, term.fakeTerm)
 	err := h.e.Attach(term, ClientInfo{ID: 2, Pane: "%2", WorkDir: dir, Env: call.env()})
-	h.e.do(func() { buf.owner = nil })
+	h.e.do(func() { buf.place = atNowhere })
 	if !errors.Is(err, ErrSplitCanceled) {
 		t.Fatalf("Attach = %v, want ErrSplitCanceled", err)
 	}

@@ -595,8 +595,8 @@ type bufferState struct {
 	// 作り直す前の State が返す結果は捨てたバッファのものなので、handleResult はその変更を exthost へ送らず、
 	// 再生の残りを作り直した State で続ける（PR #173 のレビュー）。handleResult が読んで下ろす。
 	replacedInReplay bool
-	// popup は、ポップアップのために作ったバッファ（popupcontent.go の newPopupBuffer）であることを表す。どのタブにもならず、:ls に出さない。
-	popup bool
+	// role は、バッファの役割である。部品のために作ったバッファは、:ls に出さず、状態のファイルに残さない。
+	role bufferRole
 	// history は、直近の変更である（基本設計 6.7 の表示のデータ）。
 	history []buffer.Change
 	// snips は、スニペットの入力位置の移動の状態の積み重ねである（snippetsession.go。FR-495）。最後の要素が一番上（内側）で、無ければ nil である。
@@ -1196,12 +1196,22 @@ func (e *Editor) do(f func()) {
 	}
 }
 
-// newBuffer は、バッファとその表示を作り、開いた状態に加え、exthost へ知らせる。作った表示を返す。カーソルのあるバッファがまだ無ければ、そのバッファにする。
-// 他のバッファがあるときは移らない（移るのは呼び出し側が enter か switchTo で行う）。
+// newBuffer は、利用者が開くバッファを作り（addBuffer）、表示を返す。カーソルのあるバッファがまだ無ければ、読み込んでいる client のタブにし、
+// カーソルのあるバッファにする。ほかのバッファがあるときは移らない（移るのは呼び出し側が enter で行う）。
+func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufView {
+	v := e.newView(e.addBuffer(b, path, fileType), e.view, atNowhere)
+	if e.cur == nil {
+		e.addTab(v)
+		e.cur = v
+	}
+	return v
+}
+
+// addBuffer は、表示の無いバッファを作り、開いた状態に加え、exthost へ知らせる。
 // exthost は、fileType の契機を宣言した未起動の拡張機能をここで初めて起動する（FR-14）。
 //
 // req: FR-14
-func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufView {
+func (e *Editor) addBuffer(b *buffer.Buffer, path, fileType string) *bufferState {
 	bs := &bufferState{
 		id:          e.nextID,
 		buf:         b,
@@ -1211,20 +1221,13 @@ func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufView {
 		diagnostics: map[string][]ext.Diagnostic{},
 		signs:       map[string][]ext.Sign{},
 	}
-	v := &bufView{bufferState: bs}
-	bs.view = v
 	bs.setFileType(fileType)
 	bs.editorConfig = e.readEditorConfig(path)
 	e.applyOptionLayers(bs)
 	e.nextID++
-	e.initState(v)
 	e.announce(bs)
 	e.bufs = append(e.bufs, bs)
-	if e.cur == nil {
-		e.addTab(v)
-		e.cur = v
-	}
-	return v
+	return bs
 }
 
 // announce は、バッファ bs を buffer/open で exthost へ知らせ、知らせたバージョン番号（bufferState.sent）を今のものにする。
@@ -1239,34 +1242,6 @@ func (e *Editor) announce(bs *bufferState) {
 		e.log.Error("buffer/open を送れない", "err", err)
 	}
 	e.warnTooLarge(bs)
-}
-
-// initState は、bs.buf を編集する command.State を作る。
-// State のうち client に依存するもの（スクロールする描画の部品と、記録している途中のマクロ）は、読み込んでいる client のものにする。
-// 部品（ポップアップとペイン）のバッファは、部品を出す client を読み込んで作るので、このままでよい。タブのバッファは、clientView.own が替える。
-func (e *Editor) initState(bs *bufView) {
-	bs.state = command.New(bs.buf, input.NewParser(e.keymap), commandOperations())
-	bs.state.Attach(e.shared)
-	bs.state.AttachRecorder(e.view.recorder)
-	bs.state.Viewport = viewport{r: e.renderer}
-	bs.state.ScreenLines = screenLines{e: e, bs: bs, st: bs.state}
-	bs.state.Columns = wrapColumns{sl: screenLines{e: e, bs: bs, st: bs.state}}
-	bs.state.TextWidth = ui.StringWidth
-	bs.state.IncWords = e.incWords
-	bs.state.Extensions = &extQuery{e: e, bs: bs}
-	bs.state.Navigator = navigator{e: e, bs: bs, st: bs.state}
-	bs.state.Mouse = mouseLocator{e: e, bs: bs}
-	bs.state.Conceal = concealQuery{bs: bs.bufferState, st: bs.state}
-	bs.state.Folds = e.stateFolds(bs.bufferState, bs.state)
-	bs.state.Ex.ExtCommand = e.extCommand
-	bs.state.Ex.Options = optionAccess{e: e, bs: bs.bufferState}
-	bs.state.Ex.Aliases = e.aliases
-	bs.state.Ex.FileEnv = editorFileEnv{e: e}
-	bs.state.Ex.CanTabSplit = func() bool { return e.tabSplitRefused(bs) == nil }
-	bs.state.Interrupted = e.replayInterrupted
-	bs.state.KeyHook = func(k editcmd.Key, insert bool) (bool, []editcmd.Key, error) { return e.popupStateKey(bs, k, insert) }
-	bs.state.CommandLineCheck = func(text string) error { return e.commandLineProvider(bs.bufferState, text) }
-	bs.state.Component = func() bool { return bs.popup }
 }
 
 // finalNewline は、拡張機能へ送る buffer/open の finalNewline（書き出したときに最後の行の後に改行が付くか）を返す。
@@ -1412,13 +1387,10 @@ func (e *Editor) replaceBuffer(bs *bufView, b *buffer.Buffer) {
 		k.clear(bs.bufferState)
 	}
 	bs.toldTooLarge = false
-	e.initState(bs)
+	// 別の client のタブを置き換えることもある（拡張機能の buffer/update）ので、表示を持つ client のまま作り直す。
+	e.newState(bs, bs.client)
 	e.announce(bs.bufferState)
 	bs.state.SetCursor(old.Cursor())
-	if bs.inTab() {
-		// 別の client のタブを置き換えることもある（拡張機能の buffer/update）。
-		bs.tabOwner().own(bs)
-	}
 }
 
 // detectFileType は、path のファイルの種類を判定する（基本設計 6.7 のファイルの種類の判定）。firstLine は、ファイルの内容の 1 行目である。

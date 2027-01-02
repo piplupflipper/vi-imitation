@@ -96,13 +96,13 @@ func (bs *bufferState) clearConceals() {
 	bs.concealVersion = 0
 }
 
-// concealQuery は、State st のバッファ bs の隠した文字の問い合わせ（command.State.Conceal）を、隠した範囲の表につなぐ口である。
+// concealQuery は、表示 bs の State st の隠した文字の問い合わせ（command.State.Conceal）を、隠した範囲の表につなぐ口である。
 // 隠すのは client の画面のバッファの表示領域だけ（lineLayout）なので、ポップアップとプレビューの中の State では何も隠さない。
 // インサートモードの State では、インサートモードの窓で使わない一覧を除いた表（shownConceals）を引く（FR-382）。
 // モードは引くたびに見るので、1 回の Feed の中で <Esc> でインサートモードを抜けた後のキー（マクロの続き、まとめて届いたキー）は、
 // 除いていた一覧も使う。
 type concealQuery struct {
-	bs *bufferState
+	bs *bufView
 	st *command.State
 }
 
@@ -113,7 +113,7 @@ func (q concealQuery) view() *ui.Conceals {
 
 // Active は、隠した文字が 1 つでもありうるかを返す。
 func (q concealQuery) Active() bool {
-	return q.view() != nil && onScreen(q.st)
+	return q.view() != nil && q.bs.onScreen()
 }
 
 // Hidden は、n 行目（テキスト line）の byteOff の文字を隠しているかを返す。

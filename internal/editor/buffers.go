@@ -553,7 +553,7 @@ func (bs *bufferState) nameFrom(workDir string) string {
 func (e *Editor) bufferList() string {
 	lines := make([]string, 0, len(e.bufs))
 	for _, bs := range e.bufs {
-		if bs.popup {
+		if bs.role.forPart() {
 			// ポップアップのために作ったバッファ（ホバーの説明など。popup.go）は、閉じれば消えるので出さない。
 			continue
 		}

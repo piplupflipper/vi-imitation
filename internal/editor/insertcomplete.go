@@ -196,7 +196,7 @@ func (e session) insertCompleteActive(bs *bufView) bool {
 // insertQueryTarget は、対象の client のカーソルのあるバッファ bs が、インサートモードの補完とシグネチャ（insertsig.go）の
 // 問い合わせを受ける場面かを返す（FR-421、FR-429）。提供者の有無は見ない。insertCompleteActive の doc の条件のうち、提供者のほかの全部である。
 func (e session) insertQueryTarget(bs *bufView) bool {
-	if bs == nil || bs != e.keyView() || bs.popup || bs.tabOwner() != e.view || (e.float != nil && e.float.focused) {
+	if bs == nil || bs != e.keyView() || bs.role.forPart() || bs.tabOwner() != e.view || (e.float != nil && e.float.focused) {
 		return false
 	}
 	st := bs.state
@@ -987,7 +987,7 @@ func (e session) offscreenEdits(edits []buffer.Edit) string {
 		return ""
 	}
 	top, bot := e.renderer.Top(), e.renderer.Botline()
-	folds := e.shownFolds(e.tab().bufferState) // 閉じた範囲の隠した行も、見えていないものとして数える（FR-465）
+	folds := e.tab().shownFolds() // 閉じた範囲の隠した行も、見えていないものとして数える（FR-465）
 	first, delta, outside := -1, 0, false
 	for _, ed := range edits {
 		l := ed.Range.Start.Line

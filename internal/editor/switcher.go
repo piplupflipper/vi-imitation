@@ -180,18 +180,6 @@ func checkComponentKeys(c ext.ViewComponent) error {
 	return err
 }
 
-// bindViewports は、部品 f のどの中身のバッファのページ単位のスクロール（command.State.Viewport）も、f の窓の表示領域につなぐ。
-// 切り替えの部品の見えていない子は、その子を描いたときの子の Renderer（ui.Renderer.FloatChildRenderers）につなぐ。
-// 開いたとき（openFloat、paneOpenRequest）と、子の中身を作ったとき（view/update）に呼ぶ。
-func (e *Editor) bindViewports(f *floatState) {
-	for _, ct := range f.contents() {
-		ct.bs.state.Viewport = floatViewport{f: f, r: e.renderer, ct: ct}
-		if ct.con != nil {
-			ct.con.out.state.Viewport = consoleOutViewport{f: f, r: e.renderer, ct: ct}
-		}
-	}
-}
-
 // childRenderers は、部品 f の中身 ct を描く子の Renderer（窓の中と、組の出力）を返す。描いていなければ nil である。
 // 切り替えの部品の子なら、ui が子ごとに持つものを返す（見えていない子もその子のもの）。ほかの部品なら、窓の中を描いた子の Renderer である。
 func (f *floatState) childRenderers(r *ui.Renderer, ct *floatContent) (text, list *ui.Renderer) {
@@ -393,7 +381,7 @@ func (e *Editor) switcherUpdate(f *floatState, c ext.ViewComponent, seq uint64) 
 	sw.children = next
 	sw.sel = slices.IndexFunc(next, func(ch *switchChild) bool { return ch.content == prev })
 	e.selectChild(f, sel, false)
-	e.bindViewports(f)
+	f.placeViews()
 	for _, ch := range old {
 		e.closeContent(f, ch.content)
 	}

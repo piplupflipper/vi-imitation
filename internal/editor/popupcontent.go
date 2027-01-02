@@ -15,16 +15,15 @@ import (
 // 拡張機能の ID は空白を含まないので（ext.Manifest.Validate）、拡張機能の decoration/set と重ならない。
 const popupDecorationOwner = " popup"
 
-// newPopupBuffer は、ポップアップのためのファイルでないバッファを作る。text を中身にし、readOnly なら編集を禁止する（FR-88）。
-// どのタブにもしない（bufferState.popup）。
+// newPopupBuffer は、部品のためのファイルでないバッファを作り、読み込んでいる client の、部品の表示を返す。
+// text を中身にし、readOnly なら編集を禁止する（FR-88）。どのタブにもしない。部品のどこに出すかは、部品を開くときに決まる（placeViews）。
 func (e *Editor) newPopupBuffer(title, text, fileType string, readOnly bool) *bufView {
 	b := buffer.New(text)
 	b.SetFixEndOfLine(e.fixEOL)
 	b.SetReadOnly(readOnly)
-	bs := e.newBuffer(b, "", fileType)
-	bs.title = title
-	bs.popup = true
-	return bs
+	bs := e.addBuffer(b, "", fileType)
+	bs.title, bs.role = title, roleComponent
+	return e.newView(bs, e.view, atFloat)
 }
 
 // initExpanded は、木の項目の開閉の状態を m に入れる。ext.ViewItem.Expanded を書いた項目はそれに従い、

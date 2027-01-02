@@ -201,7 +201,7 @@ func (e *Editor) diffStart(extID string, p ext.DiffStartParams, reply func(error
 		if bs == nil {
 			return ext.DiffStartResult{}, invalidParams("unknown buffer %d", id)
 		}
-		if bs.popup {
+		if bs.role.forPart() {
 			return ext.DiffStartResult{}, invalidParams("buffer %d is a popup buffer", id)
 		}
 	}

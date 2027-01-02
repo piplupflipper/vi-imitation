@@ -14,7 +14,7 @@ import (
 
 // タブを別の編集の client へ送る（:tab.send、:tab.sendall。FR-408、FR-409。基本設計 4.4 の「client ごとのタブとバッファ」）。
 //
-// 送るのは、表示の持ち主（bufView.owner）とタブの並びだけである。バッファの中身、アンドゥの履歴、未保存の変更は bufferState が、
+// 送るのは、表示を持つ client（bufView.client）とタブの並びだけである。バッファの中身、アンドゥの履歴、未保存の変更は bufferState が、
 // カーソルの位置は表示の State が持つので変わらない。バッファは開いたままなので、拡張機能へは buffer/close も buffer/open も送らない。
 // 送る元の client の裏のタブとジャンプリストからは、送ったバッファを除く（閉じたバッファと同じ扱い。closeBufferState）。
 // 送り先の client では、送ったタブをカーソルのあるタブの右に、送る前の並びの順に置く。
@@ -198,7 +198,7 @@ func (e *Editor) sendBlocked(from *clientView, tabs []*bufView) error {
 // 見比べの組（diffSession）の相手のタブが to のタブなら、同じ client の 2 つのタブは同時に画面に出ないので、送る前に見比べを終える。
 // 相手が to 以外の client のタブなら、見比べを続ける。
 // from のポップアップが送ったタブの上に開いたもの（ホバーなど）なら閉じる。
-// from がマクロを記録している途中なら、記録は from の残るタブで続き、送ったタブのキーは入らない（clientView.own）。
+// from がマクロを記録している途中なら、記録は from の残るタブで続き、送ったタブのキーは入らない（bufView.bind）。
 //
 // req: FR-408, FR-409
 func (e *Editor) transferTabs(from *clientView, tabs []*bufView, to *clientView) {
@@ -208,7 +208,8 @@ func (e *Editor) transferTabs(from *clientView, tabs []*bufView, to *clientView)
 		for _, bs := range tabs {
 			at++
 			to.tabs = slices.Insert(to.tabs, at, bs)
-			to.own(bs)
+			bs.place = atTab
+			bs.bind(e.Editor, to)
 		}
 	})
 }

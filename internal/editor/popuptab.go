@@ -21,7 +21,7 @@ func (e *Editor) restoreTab(bs *bufView, at int) {
 		return
 	}
 	c.tabs = slices.Insert(c.tabs, min(max(at, 0), len(c.tabs)), bs)
-	c.own(bs)
+	bs.place, bs.part = atTab, viewPart{}
 	bs.state.ShowCursorLine()
 }
 
@@ -64,7 +64,7 @@ func (e *Editor) floatAction(bs *bufView, a ex.Action) (outcome, error) {
 }
 
 // shrinkTab は、:popup で、カーソルのあるタブ bs をポップアップへ縮める（FR-70）。
-// バッファの番号、内容、未保存の変更、カーソルは変えない。縮めたバッファは、この client のタブとして数えたまま（owner を保つ）
+// バッファの番号、内容、未保存の変更、カーソルは変えない。縮めたバッファは、この client のタブとして数えたまま（atShrunk）
 // タブの並びから外し、残ったタブのうち裏のタブ（無ければ隣のタブ）へ移ってから、画面の中央にフォーカスを入れて出す。
 // ポップアップを閉じたら、タブの並びへ戻す。タブが 1 つだけなら縮めない。
 //
@@ -92,6 +92,7 @@ func (e *Editor) shrinkTab(bs *bufView) error {
 	}
 	e.enter(next)
 	c.tabs = slices.Delete(c.tabs, i, i+1)
+	bs.place = atShrunk
 	f := &floatState{floatContent: &floatContent{kind: floatText, bs: bs}, title: e.bufferName(bs.bufferState), shrunk: true, tabIndex: i, center: true, focused: true}
 	e.openFloat(f)
 	return nil
@@ -132,6 +133,6 @@ func (e *Editor) expandFloat() (outcome, error) {
 	}
 	f.scratch = false
 	e.closeFloat(true)
-	f.bs.popup = false
+	f.bs.role = roleFile
 	return e.enter(f.bs), nil
 }

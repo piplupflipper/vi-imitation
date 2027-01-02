@@ -45,6 +45,8 @@ type floatContent struct {
 	child string
 	// bs は、ポップアップに出すバッファである（書き足すテキストと入力の行の組では入力の行、ファインダーでは入力の行）。
 	bs *bufView
+	// shownIn は、この中身を出している部品である。部品を開くまでは nil である（placeViews）。
+	shownIn *floatState
 	// 次の埋め込みは、使う種類で分けた状態のまとまりである。どの種類が使うかは、それぞれの型の doc にある（コンパイラーは検査しない）。
 	itemState
 	treeState
@@ -306,47 +308,4 @@ func (f *floatContent) textBuf() *bufView {
 // appendable は、部品 f が view/append で書き足せる部品（テキストか、書き足すテキストと入力の行の組）かを返す。
 func (f *floatContent) appendable() bool {
 	return f.kind.traits().appendable
-}
-
-// floatViewport は、ポップアップのバッファのページ単位のスクロール（command.State.Viewport）を、窓の表示領域につなぐ口である。
-// 窓をまだ描いていなければ、1 行の表示領域として扱う。
-// 部品の client が描く部品（floatState.remote）では、その client の画面の窓を使う。
-// ct は、そのバッファの中身である。切り替えの部品の子なら、見えていない子でも、その子を描いた子の Renderer を使う（childRenderers）。
-type floatViewport struct {
-	f  *floatState
-	r  *ui.Renderer
-	ct *floatContent
-}
-
-// sub は、窓の中を描く子の Renderer を返す。まだ描いていなければ nil である。
-func (v floatViewport) sub() *ui.Renderer {
-	s, _ := v.f.childRenderers(v.r, v.ct)
-	return s
-}
-
-func (v floatViewport) Top() int {
-	if s := v.sub(); s != nil {
-		return s.Top()
-	}
-	return 0
-}
-
-func (v floatViewport) Rows() int {
-	if s := v.sub(); s != nil {
-		return max(s.TextRows(), 1)
-	}
-	return 1
-}
-
-func (v floatViewport) Skip() int {
-	if s := v.sub(); s != nil {
-		return s.Skip()
-	}
-	return 0
-}
-
-func (v floatViewport) SetView(top, skip, hold int) {
-	if s := v.sub(); s != nil {
-		s.SetScrollHeld(top, skip, hold)
-	}
 }

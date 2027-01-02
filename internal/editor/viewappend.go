@@ -191,7 +191,6 @@ func (e *Editor) appendFloatText(f *floatState, text string, spans []ext.ViewSpa
 	}
 	if vp := bs.state.Viewport; shiftView && vp != nil {
 		// 見ている行を動かさない。窓の最初の行の番号を、捨てた行数だけずらす。
-		// 窓は、テキストの部品なら floatViewport、組の出力なら consoleOutViewport である（開いたときに State に付けたもの）。
 		top, skip := vp.Top()-drop, vp.Skip()
 		if top < 0 {
 			top, skip = 0, 0

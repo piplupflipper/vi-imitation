@@ -34,7 +34,7 @@ func (e *Editor) cursorRestore() bool {
 // 名前の無いバッファ（標準入力から読んだバッファ。FR-158）、ファイルでないバッファ（:help、拡張機能の buffer/create）、
 // ポップアップのバッファ（プレビューなど）は残さない。
 func persistable(bs *bufferState) bool {
-	return bs.path != "" && bs.title == "" && bs.creator == "" && !bs.popup
+	return bs.path != "" && bs.title == "" && bs.creator == "" && !bs.role.forPart()
 }
 
 // restoreUndo は、開いたファイル path の中身 data で作ったバッファ b へ、残したアンドゥの履歴を読み戻す（FR-165）。

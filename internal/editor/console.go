@@ -88,7 +88,6 @@ func (e *Editor) newConsoleFloat(c ext.ViewComponent, extID string) *floatState 
 	f.bs.state.SetCursor(buffer.Position{Byte: len(c.Input)})
 	lines, _, decs := floatLines(c, nil, nil)
 	con.out = e.newPopupBuffer(consoleOutputName, floatBufferText(lines), "", true)
-	con.out.state.Viewport = consoleOutViewport{f: f, r: e.renderer, ct: f.floatContent}
 	if len(decs) > 0 {
 		e.setPopupDecorations(con.out.bufferState, decs)
 	}
@@ -490,50 +489,4 @@ func (e *Editor) uiConsole(f *floatState) *ui.Console {
 		}
 	}
 	return &ui.Console{Output: view, Prompt: con.prompt, OutputFocused: con.outFocus, Menu: e.uiConsoleMenu(f)}
-}
-
-// consoleOutViewport は、書き足すテキストと入力の行の組の出力のバッファのページ単位のスクロール（command.State.Viewport）と、
-// 書き足しで古い行を捨てたときの見ている行のずらし（appendFloatText）を、出力の表示領域につなぐ口である。
-// まだ描いていなければ、1 行の表示領域として扱う。部品の client が描く部品（floatState.remote）では、その client の画面の窓を使う。
-// ct は、その組の中身である（切り替えの部品の子なら、その子を描いた子の Renderer を使う。floatViewport と同じ）。
-type consoleOutViewport struct {
-	f  *floatState
-	r  *ui.Renderer
-	ct *floatContent
-}
-
-// sub は、出力を描く子の Renderer を返す。まだ描いていなければ nil である。
-func (v consoleOutViewport) sub() *ui.Renderer {
-	_, s := v.f.childRenderers(v.r, v.ct)
-	return s
-}
-
-// SmoothScroll は、command.SmoothViewport の SmoothScroll である。出力を折り返しているときは、見た目の行の単位で送る（FR-503）。
-func (v consoleOutViewport) SmoothScroll() bool { return true }
-
-func (v consoleOutViewport) Top() int {
-	if s := v.sub(); s != nil {
-		return s.Top()
-	}
-	return 0
-}
-
-func (v consoleOutViewport) Rows() int {
-	if s := v.sub(); s != nil {
-		return max(s.TextRows(), 1)
-	}
-	return 1
-}
-
-func (v consoleOutViewport) Skip() int {
-	if s := v.sub(); s != nil {
-		return s.Skip()
-	}
-	return 0
-}
-
-func (v consoleOutViewport) SetView(top, skip, hold int) {
-	if s := v.sub(); s != nil {
-		s.SetScrollHeld(top, skip, hold)
-	}
 }

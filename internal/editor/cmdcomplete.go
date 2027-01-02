@@ -527,7 +527,7 @@ func (e *Editor) completionCommandNames() []string {
 func (e session) completionBuffers(pat string) []string {
 	var head, rest []string
 	for _, bs := range e.bufs {
-		if bs.popup || bs.path == "" {
+		if bs.role.forPart() || bs.path == "" {
 			continue
 		}
 		name := e.bufferName(bs)

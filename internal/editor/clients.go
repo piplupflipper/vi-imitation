@@ -896,7 +896,7 @@ func (e *Editor) loseClient(c *clientView) {
 	for _, bs := range slices.Clone(c.tabs) {
 		if bs.buf.Modified() {
 			c.tabs = slices.DeleteFunc(c.tabs, func(o *bufView) bool { return o == bs })
-			bs.owner = nil
+			bs.place = atNowhere
 			kept = append(kept, e.bufferName(bs.bufferState))
 			continue
 		}
@@ -916,7 +916,7 @@ func (e *Editor) loseClient(c *clientView) {
 func (e *Editor) unsavedOrphans() []string {
 	var names []string
 	for _, bs := range e.bufs {
-		if !bs.inTab() && !bs.popup && bs.buf.Modified() {
+		if !bs.inTab() && !bs.role.forPart() && bs.buf.Modified() {
 			names = append(names, e.bufferName(bs))
 		}
 	}

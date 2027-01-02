@@ -155,7 +155,7 @@ func (e *Editor) bufferFrame() *ui.Frame {
 	bs := e.tab()
 	f.LineLayout = e.lineLayout(bs, true)
 	f.Virtual = e.flashGhosts(bs.bufferState, f.Virtual) // 消した囲み（FR-489）
-	f.Folds = e.shownFolds(bs.bufferState)
+	f.Folds = bs.shownFolds()
 	f.Search = e.uiSearch()
 	f.Highlights = append(bs.snippetHighlights(), e.flashHighlights(bs.bufferState)...) // 選んだ状態の既定の文字列（FR-494）
 	f.Progress = e.uiProgress()
@@ -292,18 +292,9 @@ func (e *Editor) lineLayout(bs *bufView, onScreen bool) ui.LineLayout {
 	return l
 }
 
-// onScreen は、State st の表示領域が client の画面のバッファの表示領域（viewport）かを返す（lineLayout の onScreen）。
-// ポップアップ（floatViewport）とプレビュー（previewViewport）の中の State では false である。
-func onScreen(st *command.State) bool {
-	_, ok := st.Viewport.(viewport)
-	return ok
-}
-
 // screenLines は、行を折り返して描くときの見た目の行の数え方（command.State.ScreenLines。gj と gk、ページ単位のスクロール）を、
-// その State の表示領域（State.Viewport）を描く描画の部品につなぐ口である（FR-157）。
-// client の画面のバッファ（viewport）と、ポップアップのプレビューの中身（previewViewport）と、書き足すテキストと入力の行の組の出力
-// （consoleOutViewport。FR-503）は、設定（lineWrap.enabled）が true なら折り返して数える。
-// ポップアップの中のバッファ（floatViewport）は、折り返して描くもの（floatState.wrap）だけを、設定に依らずに折り返して数える。
+// 表示を描く描画の部品（bufView.renderer）につなぐ口である（FR-157）。折り返して数えるかは、描き方と同じく表示の置き場所で決まる
+// （bufView.wraps）。
 // 表示領域の幅は、その描画の部品の直前の描画の本文の幅で、まだ描いていない（幅が 0）なら折り返さないとして数える。
 //
 // 同じ口で、State の望みの列の数え方（command.State.Columns。wrapColumns）も、折り返して数えるときは描画と同じ列（ui.WrapLines）にする。
@@ -313,32 +304,20 @@ func onScreen(st *command.State) bool {
 type screenLines struct {
 	e  *Editor
 	bs *bufView
-	st *command.State
 }
 
 // lines は、折り返して数えるなら、その数え方を ok を true にして返す。
 //
 // req: FR-161, FR-503
 func (s screenLines) lines() (l ui.WrapLines, ok bool) {
-	fv, inFloat := s.st.Viewport.(floatViewport)
-	if inFloat && !fv.f.wrap || !inFloat && !s.e.lineWrap() {
+	if !s.bs.wraps(s.e) {
 		return l, false
 	}
-	var r *ui.Renderer
-	switch v := s.st.Viewport.(type) {
-	case floatViewport:
-		r = v.sub()
-	case viewport:
-		r = v.r
-	case previewViewport:
-		r = v.sub()
-	case consoleOutViewport:
-		r = v.sub()
-	}
+	r := s.bs.renderer()
 	if r == nil || r.TextWidth() <= 0 {
 		return l, false
 	}
-	return r.WrapLines(s.e.lineLayout(s.bs, onScreen(s.st))), true
+	return r.WrapLines(s.e.lineLayout(s.bs, s.bs.onScreen())), true
 }
 
 // Wrap は、行を折り返して数えるかを返す。
@@ -374,7 +353,7 @@ type wrapColumns struct {
 
 // plain は、行を折り返さないときの数え方を返す。
 func (c wrapColumns) plain() ui.Columns {
-	cols := ui.Columns{LineLayout: c.sl.e.lineLayout(c.sl.bs, onScreen(c.sl.st))}
+	cols := ui.Columns{LineLayout: c.sl.e.lineLayout(c.sl.bs, c.sl.bs.onScreen())}
 	if r := c.sl.e.renderer; r != nil {
 		cols.Symbols = r.Symbols
 	}
@@ -411,41 +390,97 @@ func (e *Editor) hitEnterOn(v *viewFields) bool {
 		strings.Contains(strings.TrimRight(v.message.Text, "\n"), "\n")
 }
 
-// viewport は、描画の表示領域（ui.Renderer の縦のスクロールの位置）を、command.State のスクロールの操作
+// viewport は、表示 v の表示領域（v を描く ui.Renderer の縦のスクロールの位置）を、command.State のスクロールの操作
 // （<C-e>、<C-d>、<C-f>、zt など。FR-173）へ渡す口である（command.Viewport）。
-type viewport struct{ r *ui.Renderer }
+//
+// 描く先の ui.Renderer は、使うたびに v の置き場所から求める（bufView.renderer）。表示がタブ、ポップアップ、ペインの間で移っても、
+// State に入れ直す要は無い。部品の窓をまだ描いていなければ、1 行の表示領域として扱う。
+type viewport struct{ v *bufView }
 
 // Top は、表示領域の最初の行を返す。
-func (v viewport) Top() int { return v.r.Top() }
+func (p viewport) Top() int {
+	if r := p.v.renderer(); r != nil {
+		return r.Top()
+	}
+	return 0
+}
 
 // Skip は、最初の行の上に隠している見た目の行の数を返す。
-func (v viewport) Skip() int { return v.r.Skip() }
+func (p viewport) Skip() int {
+	if r := p.v.renderer(); r != nil {
+		return r.Skip()
+	}
+	return 0
+}
 
 // Rows は、表示領域の行数を返す。直前の描画で、ステータス行とコマンドラインの行を除いた行数である。
 // 画面の大きさがまだ届いていないとき（0 行）も、1 行として扱う。
-func (v viewport) Rows() int { return max(v.r.TextRows(), 1) }
+func (p viewport) Rows() int {
+	if r := p.v.renderer(); r != nil {
+		return max(r.TextRows(), 1)
+	}
+	return 1
+}
 
 // SetView は、command.Viewport の SetView である。hold が負なら、次の描画でカーソルに合わせて決め直す（ui.Renderer.SetScrollHeld）。
-func (v viewport) SetView(top, skip, hold int) { v.r.SetScrollHeld(top, skip, hold) }
+func (p viewport) SetView(top, skip, hold int) {
+	if r := p.v.renderer(); r != nil {
+		r.SetScrollHeld(top, skip, hold)
+	}
+}
+
+// SmoothScroll は、command.SmoothViewport の SmoothScroll である。書き足すテキストと入力の行の組の出力だけを、見た目の行の単位で送る（FR-503）。
+func (p viewport) SmoothScroll() bool {
+	switch p.v.place {
+	case atShrunk, atFloat, atPane:
+		return p.v.part.output
+	case atTab, atPreview, atNowhere:
+	}
+	return false
+}
 
 // Left は、command.HorizontalViewport の Left である（ホイールの横のスクロール。FR-182）。
-func (v viewport) Left() int { return v.r.Left() }
+// 横の位置を持つのは client の画面の表示領域だけで、部品の中では、列数（Columns）を 0 にして横のスクロールを何もしない操作にする。
+func (p viewport) Left() int {
+	if p.v.onScreen() {
+		return p.v.renderer().Left()
+	}
+	return 0
+}
 
-// Columns は、command.HorizontalViewport の Columns である。直前の描画の本文の列数である。
-func (v viewport) Columns() int { return v.r.TextWidth() }
+// Columns は、command.HorizontalViewport の Columns である。直前の描画の本文の列数で、部品の中では 0 である。
+func (p viewport) Columns() int {
+	if p.v.onScreen() {
+		return p.v.renderer().TextWidth()
+	}
+	return 0
+}
 
 // SetLeft は、command.HorizontalViewport の SetLeft である。
-func (v viewport) SetLeft(left int) { v.r.SetLeft(left) }
+func (p viewport) SetLeft(left int) {
+	if p.v.onScreen() {
+		p.v.renderer().SetLeft(left)
+	}
+}
 
 // NoWrapBlock は、command.NoWrapViewport の NoWrapBlock である（折り返さない塊の上の横のホイール。FR-389）。
-// 直前の描画の塊で答える。
-func (v viewport) NoWrapBlock(line int) (start, end, left int, ok bool) { return v.r.NoWrapBlock(line) }
+// 直前の描画の塊で答える。部品の中では、塊は無いと答える。
+func (p viewport) NoWrapBlock(line int) (start, end, left int, ok bool) {
+	if p.v.onScreen() {
+		return p.v.renderer().NoWrapBlock(line)
+	}
+	return 0, 0, 0, false
+}
 
 // SetNoWrapLeft は、command.NoWrapViewport の SetNoWrapLeft である。
-func (v viewport) SetNoWrapLeft(line, left int) { v.r.SetNoWrapLeft(line, left) }
+func (p viewport) SetNoWrapLeft(line, left int) {
+	if p.v.onScreen() {
+		p.v.renderer().SetNoWrapLeft(line, left)
+	}
+}
 
 // NoWrapColumns は、command.NoWrapViewport の NoWrapColumns である。直前の描画の行の並べ方で、行の先頭から数える。
-func (v viewport) NoWrapColumns() target.Columns { return noWrapColumns(v) }
+func (p viewport) NoWrapColumns() target.Columns { return noWrapColumns{r: p.v.renderer()} }
 
 // noWrapColumns は、折り返さない塊の行の列を行の先頭から数える数え方（target.Columns）である（ui.Renderer の NoWrapColumn と NoWrapByteAt）。
 type noWrapColumns struct{ r *ui.Renderer }

@@ -129,7 +129,7 @@ func (e *Editor) mayShowIntro() bool {
 	bs := e.cur
 	return e.options.Get(option.IntroShow).Bool() &&
 		len(e.clients) == 1 && e.clients[0] == e.view && len(e.panes) == 0 &&
-		bs != nil && bs.id == firstBufferID && bs.path == "" && !bs.popup &&
+		bs != nil && bs.id == firstBufferID && bs.path == "" && !bs.role.forPart() &&
 		bs.buf.LineCount() == 1 && bs.buf.Line(0) == ""
 }
 

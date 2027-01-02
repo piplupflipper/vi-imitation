@@ -254,13 +254,8 @@ func (e session) showHelp(p *helpPage) {
 func (e session) helpVisit(f *floatState) helpVisit {
 	c := f.bs.state.Cursor()
 	return helpVisit{
-		ref: f.help.page.ref, cursor: c, top: e.helpViewport(f).Top(), width: f.help.width, place: helpPlaceOf(f.help.lines, c),
+		ref: f.help.page.ref, cursor: c, top: viewport{f.bs}.Top(), width: f.help.width, place: helpPlaceOf(f.help.lines, c),
 	}
-}
-
-// helpViewport は、窓 f の縦のスクロールの口である。
-func (e session) helpViewport(f *floatState) floatViewport {
-	return floatViewport{f: f, r: e.renderer, ct: f.floatContent}
 }
 
 // helpWidth は、窓 f の本文の列数である。部品の client が描く窓では、その画面の幅で決める。
@@ -280,7 +275,7 @@ func (e session) setHelpPage(f *floatState, p *helpPage) {
 	if p.doc != nil {
 		line = helpLineOf(f.help.lines, p.ref.line)
 	}
-	e.helpViewport(f).SetView(0, 0, -1)
+	viewport{f.bs}.SetView(0, 0, -1)
 	f.bs.state.SetCursor(buffer.Position{Line: line})
 }
 
@@ -437,7 +432,7 @@ func (e session) revisitHelp(f *floatState, from, to *[]helpVisit, none string) 
 	}
 	e.setHelpPage(f, p)
 	if v.width == f.help.width {
-		e.helpViewport(f).SetView(v.top, 0, -1)
+		viewport{f.bs}.SetView(v.top, 0, -1)
 		f.bs.state.SetCursor(v.cursor)
 		return
 	}

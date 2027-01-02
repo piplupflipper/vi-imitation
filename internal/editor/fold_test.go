@@ -559,16 +559,15 @@ func TestFoldNotInPreview(t *testing.T) {
 	h.settle()
 	h.e.do(func() {
 		st := h.cur().state
-		vp := st.Viewport
-		st.Viewport = previewViewport{}
+		h.cur().place = atPreview
 		if st.Folds() != nil {
 			t.Error("プレビューの State に、折りたたみの表を渡している")
 		}
-		st.Viewport = floatViewport{}
+		h.cur().place = atFloat
 		if st.Folds() != nil {
 			t.Error("ポップアップの State に、折りたたみの表を渡している")
 		}
-		st.Viewport = vp
+		h.cur().place = atTab
 		if h.e.frame().Folds != nil {
 			t.Error("ポップアップの元になる Frame に、折りたたみの表を入れている")
 		}

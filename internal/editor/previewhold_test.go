@@ -85,7 +85,7 @@ func startHold(t *testing.T, place string, n int) *holdRun {
 				e.floatSeq++
 				p.id, p.pane, p.base = e.floatSeq, true, e.keyView()
 				p.shownTab = e.tab()
-				p.bs.state.Viewport = floatViewport{f: p, r: e.renderer}
+				p.placeViews()
 				e.panes = append(e.panes, p)
 				r.f = p
 			})

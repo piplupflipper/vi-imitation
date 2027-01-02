@@ -243,7 +243,7 @@ func TestDiffFoldUnchangedRestores(t *testing.T) {
 			for i, c := range h.clients() {
 				bs := h.e.viewOf(c).cur
 				for l := range bs.buf.LineCount() {
-					out[i] += maskChar(h.e.shownFolds(bs.bufferState), l)
+					out[i] += maskChar(bs.shownFolds(), l)
 				}
 			}
 		})

@@ -31,8 +31,9 @@ func BenchmarkConsoleAppend(b *testing.B) {
 				}
 				f := e.newConsoleFloat(ext.ViewComponent{Kind: ext.ViewConsole, Text: strings.Repeat(line, ext.ViewTextMaxLines), Prompt: "> "}, "x")
 				f.id, f.focused = 1, true
-				r := &ui.Renderer{Width: 100, Height: 40}
-				f.con.out.state.Viewport = consoleOutViewport{f: f, r: r, ct: f.floatContent}
+				r := e.renderer
+				r.Width, r.Height = 100, 40
+				f.placeViews()
 				draw := func() { r.Render(&ui.Frame{Float: e.floatFrame(f)}) }
 				draw()
 				e.appendFloatText(f, strings.Repeat("詰めた行 ", 250), nil)

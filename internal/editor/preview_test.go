@@ -340,7 +340,7 @@ func TestPreviewDelayAndClose(t *testing.T) {
 	h.settle()
 	h.e.do(func() {
 		for _, b := range h.e.bufs {
-			if b.popup {
+			if b.role.forPart() {
 				t.Errorf("a popup buffer %q remains", b.title)
 			}
 		}
@@ -419,7 +419,7 @@ func TestPreviewFocus(t *testing.T) {
 // previewTop は、部品 f のプレビューの中身を描く子の Renderer の、最初の行と行数を返す。まだ描いていなければ ok が false である。
 // イベントループの goroutine で呼ぶ。
 func previewTop(e *Editor, f *floatState) (top, rows int, ok bool) {
-	sub := previewViewport{f: f, r: e.renderer}.sub()
+	sub := f.previewRenderer(e.renderer)
 	if sub == nil {
 		return 0, 0, false
 	}
@@ -792,7 +792,7 @@ func TestPreviewFocusInPane(t *testing.T) {
 			e.floatSeq++
 			p.id, p.pane, p.base = e.floatSeq, true, e.keyView()
 			p.shownTab = e.tab()
-			p.bs.state.Viewport = floatViewport{f: p, r: e.renderer}
+			p.placeViews()
 			e.panes = append(e.panes, p)
 		})
 	})
