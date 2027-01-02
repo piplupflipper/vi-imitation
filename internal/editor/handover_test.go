@@ -405,3 +405,118 @@ func TestElevatedSave(t *testing.T) {
 		t.Errorf("成功の後: message = %q, modified = %v", msg, modified)
 	}
 }
+
+// 権限を上げた書き出しの間に拡張機能がバッファを編集したら、書いたのは編集の前の中身なので、続きの :q でタブを閉じずに E37 を出す。
+// 編集は未保存のまま残る。! を付けた :q は、変更を捨てる指示なので閉じる。編集が無ければ、今までどおり閉じる。
+// 別のファイルへの書き出しの間に、編集が b.txt へ保存されていれば、失うものは無いので閉じる。:wa は、やり直して編集も書き出してから閉じる。
+// 編集は、client 1 で実行した fake.write が、ACP の書き込みと同じ手順（buffer/edit と buffer/save）で行う。
+// b.txt が書けない間は、buffer/save は失敗し、編集は未保存で残る。
+//
+// req: FR-79
+func TestElevatedSaveEditedMeanwhile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root は権限の不足にならない")
+	}
+	const (
+		refused = "E37: b.txt は書き込みの間に編集されたので閉じません（:w で保存）"
+		edit    = "written b.txt\n" // fake.write が書く中身
+	)
+	for _, tt := range []struct {
+		name   string
+		cmd    string
+		file   string // 権限を上げて書き出すファイル
+		edited bool
+		// open は、終わった後に、cmd を打ったタブが残ることを表す。msg は、そのときの client 2 のメッセージの行が含む文である。
+		open bool
+		msg  string
+		disk string // 終わった後の、b.txt のファイルの中身
+		// writable は、b.txt を書けるディレクトリに置くことを表す。拡張機能は、編集を b.txt へ保存できる。
+		writable bool
+		// other は、b.txt を未保存のまま裏のタブにし、変更の無い d.txt のタブで cmd を打つことを表す。
+		// カーソルのあるバッファが未保存なら、:wa|q の :q は、実行した時点で E37 になるためである。
+		other bool
+	}{
+		{name: ":wq の間の編集", cmd: ":wq", file: "b.txt", edited: true, open: true, msg: refused, disk: "new\n"},
+		{name: ":x の間の編集", cmd: ":x", file: "b.txt", edited: true, open: true, msg: refused, disk: "new\n"},
+		{name: ":w|q の間の編集", cmd: ":w|q", file: "b.txt", edited: true, open: true, msg: refused, disk: "new\n"},
+		{name: "別のファイルへの :wq の間の編集", cmd: ":wq c.txt", file: "c.txt", edited: true, open: true, msg: refused, disk: "bbb\n"},
+		{name: "別のファイルへの :wq の間の編集と保存", cmd: ":wq c.txt", file: "c.txt", edited: true, disk: edit, writable: true},
+		{name: ":w の間の編集", cmd: ":w", file: "b.txt", edited: true, open: true, msg: "で書き込みました", disk: "new\n"},
+		{name: ":wq! の間の編集", cmd: ":wq!", file: "b.txt", edited: true, disk: "new\n"},
+		{name: ":wa|q の間の編集", cmd: ":wa|q", file: "b.txt", edited: true, disk: edit, other: true},
+		{name: ":wqa の間の編集", cmd: ":wqa", file: "b.txt", edited: true, disk: edit},
+		{name: "編集の無い :wq", cmd: ":wq", file: "b.txt", disk: "new\n"},
+		{name: "編集の無い、別のファイルへの :wq", cmd: ":wq c.txt", file: "c.txt", disk: "bbb\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"a.txt": "aaa\n", "d.txt": "ddd\n", "b.txt": "bbb\n", "ro/b.txt": "bbb\n"})
+			ro := filepath.Join(dir, "ro")
+			path, out := filepath.Join(ro, "b.txt"), filepath.Join(ro, tt.file)
+			setMode(t, path, 0o400)
+			if tt.writable {
+				path = filepath.Join(dir, "b.txt")
+			}
+			setMode(t, ro, 0o500)
+			t.Cleanup(func() { _ = os.Chmod(ro, 0o700) }) //nolint:gosec // 一時ディレクトリを消せるように書き込みを戻すだけである
+			h := start(t, Config{
+				WorkDir: dir, CheckInterval: -1, Extensions: fakeSpecs(t)[:1], ElevateCommand: []string{"/fake/doas"},
+			}, "a.txt")
+			h.runFake()
+			b := h.attachHandover(ro, path)
+
+			b.keys("ccnew<Esc>")
+			tab := path // cmd を打つタブ
+			if tt.other {
+				tab = filepath.Join(dir, "d.txt")
+				b.keys(":e " + tab + "<CR>")
+			}
+			b.keys(strings.Replace(tt.cmd, " ", " "+ro+"/", 1) + "<CR>")
+			h.eventually("権限を上げる問い", func() bool { return h.e.confirming.prompt != nil })
+			b.keys("y")
+			j := b.job()
+			if got := string(j.Commands[0].Input); got != "new\n" {
+				t.Errorf("書き出す中身 = %q, want %q", got, "new\n")
+			}
+			if tt.edited {
+				h.keys(":fake.write " + path + "<CR>")
+				h.waitWrite()
+			}
+			// テストが tee の代わりに書く。
+			setMode(t, ro, 0o700)
+			_ = os.Remove(out)
+			if err := os.WriteFile(out, j.Commands[0].Input, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			b.reply(TerminalResult{ID: j.ID})
+			h.eventually("権限を上げた保存の終わり", func() bool { return h.e.shell == nil })
+			if got := readFile(t, path); got != tt.disk {
+				t.Errorf("b.txt = %q, want %q", got, tt.disk)
+			}
+			var open bool
+			h.e.do(func() {
+				bs := h.e.findPath(tab)
+				if open = bs != nil; !open {
+					return
+				}
+				if got := bs.buf.Text(); got != "written b.txt" || !bs.buf.Modified() {
+					t.Errorf("本文 = %q, 未保存の変更 = %v, want 編集した後の本文のまま未保存", got, bs.buf.Modified())
+				}
+				if got := h.clientMessageInLoop(2); !strings.Contains(got, tt.msg) {
+					t.Errorf("message = %q, want %q", got, tt.msg)
+				}
+			})
+			if open != tt.open {
+				t.Fatalf("%s のタブが残る = %v, want %v", filepath.Base(tab), open, tt.open)
+			}
+			if !open || tt.file != "b.txt" {
+				return
+			}
+			// 残った編集は、次の :wq で書き出して閉じられる。
+			b.keys(":wq<CR>")
+			h.eventually("b.txt のタブを閉じる", func() bool { return h.e.findPath(path) == nil })
+			if got := readFile(t, path); got != edit {
+				t.Errorf("次の :wq の後の b.txt = %q", got)
+			}
+		})
+	}
+}
