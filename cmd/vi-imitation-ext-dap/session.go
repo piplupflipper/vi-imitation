@@ -261,15 +261,23 @@ func (s *session) getProc() *adapterProc {
 	return s.proc
 }
 
-// releaseProc は、今のアダプターのプロセスを返し、その使い手から s を外したものとして記録する。
-// first は、そのプロセスについて呼ぶのが 1 回目であることを表し、true を受けた側が p.release を呼ぶ。
-// プロセスを読むことと記録を 1 つの区間で行うので、間に起動し直しが入って、起動し直したプロセスを外したものと扱うことは無い。
-func (s *session) releaseProc() (p *adapterProc, first bool) {
+// releaseProc は、今のアダプターのプロセスの使い手から s を外し、そのプロセスを返す。使い手の数を減らすのは、プロセスごとに 1 回だけである。
+// idle は、使い手が残っていないことを、last は、この呼び出しで最後の使い手が抜けたことを表す。
+//
+// プロセスを読むこと、外した記録（released）、使い手の数の減少を、1 つの区間で行う。
+//   - 読むことと記録の間に起動し直しが入って、起動し直したプロセスを外したものと扱うことは無い
+//   - 記録と減少の間に、s を終える別の goroutine（disconnect と run）が呼んで、s の分がまだ減っていない数を見ることは無い。
+//     見ると、ほかに使い手がいると誤り、アダプターの終わりを待たずに後始末を終える（#1267）
+func (s *session) releaseProc() (p *adapterProc, last, idle bool) {
 	s.procMu.Lock()
 	defer s.procMu.Unlock()
-	first = s.released != s.proc
-	s.released = s.proc
-	return s.proc, first
+	p = s.proc
+	if s.released == p {
+		return p, false, p.idle()
+	}
+	s.released = p
+	idle = p.release()
+	return p, idle, idle
 }
 
 // procDone は、今のアダプターのプロセスが終わると閉じる通り道を返す。
@@ -1044,13 +1052,7 @@ func (s *session) kill() { s.killWithin(killGrace) }
 // （dlv は SIGTERM でデバッグ対象を終わらせ、ビルドした実行ファイルを消す）。
 // 見張りが SIGKILL で終わっても、アダプターは Pdeathsig の SIGTERM を受ける。
 func (s *session) killWithin(grace time.Duration) {
-	p, first := s.releaseProc()
-	var idle bool
-	if first {
-		idle = p.release()
-	} else {
-		idle = p.idle()
-	}
+	p, _, idle := s.releaseProc()
 	if idle {
 		select {
 		case <-p.done:
@@ -1105,9 +1107,8 @@ func (s *session) stopServerPortAdapter(grace time.Duration) {
 		s.killWithin(grace)
 		return
 	}
-	p, first := s.releaseProc()
-	last := first && p.release()
-	if !last && !p.idle() {
+	p, last, idle := s.releaseProc()
+	if !idle {
 		s.closeConn(p)
 		return
 	}

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -260,6 +261,56 @@ func TestServerPortLeftChildren(t *testing.T) {
 			h.mustExec(cmdStart, 0)
 			checkLeft(t, pids, false)
 			h.waitSigns(bp2, exec2)
+		})
+	}
+}
+
+// TestReleaseProcAtomic は、セッションがアダプターの使い手から抜けたことの記録（session.released）と、使い手の数（adapterProc.users）の
+// 減少の間の状態を、ほかの goroutine に見せないことを確かめる（#1267）。
+//
+// 見えると、同じセッションを終える 2 つの goroutine（disconnect と run）が重なったとき、後の側が、自分のほかに使い手が残っていると
+// 誤り、アダプターの終わりを待たずに戻る。run が先に戻ると、アダプターが終わる前に後始末が終わり、デバッグ対象が置いていった子孫を、
+// 次のデバッグの開始で止められない。
+//
+// 使い手の数を読み書きする排他制御をテストが持っておき、数を減らせない間に、記録だけが見えないことを見る。見えたときだけ失敗にするので、
+// 遅い環境で、見ている間に抜ける処理が始まらなくても、正しいコードを失敗にはしない。
+// アダプターには、シグナルを送っても何も起きないように、終わったプロセスを使う。
+func TestReleaseProcAtomic(t *testing.T) {
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for name, stop := range map[string]func(s *session){
+		"stopServerPortAdapter": func(s *session) { s.stopServerPortAdapter(testTimeout) },
+		"killWithin":            func(s *session) { s.killWithin(testTimeout) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSession(newDebugger(), &runSpec{})
+			p := newAdapterProc(cmd)
+			s.proc = p
+			p.mu.Lock()
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				stop(s)
+			}()
+			for range 100 {
+				if s.procMu.TryLock() {
+					recorded := s.released == p
+					s.procMu.Unlock()
+					if recorded {
+						t.Error("the session is recorded as released while it is still counted as a user of the adapter")
+						break
+					}
+				}
+				time.Sleep(time.Millisecond)
+			}
+			p.mu.Unlock()
+			p.markDone()
+			<-stopped
+			if !p.idle() {
+				t.Error("the session is still counted as a user of the adapter after the stop")
+			}
 		})
 	}
 }
