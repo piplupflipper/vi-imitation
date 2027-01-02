@@ -22,22 +22,7 @@ var actions map[string]actionFunc
 func init() {
 	// actions の関数は State のメソッドを通して actions を参照しうるので、初期化の循環を避けて init で作る。
 	actions = map[string]actionFunc{
-		"change-to-line-end": actShorthand("change", toLineEnd),
-		"substitute-line":    actShorthand("change", wholeLine),
-
-		"open-below":        actOpen(true),
-		"open-above":        actOpen(false),
-		"insert":            actInsert,
-		"append":            actInsert,
-		"insert-line-start": actInsert,
-		"append-line-end":   actInsert,
-		"command-line":      actCommandLine,
-		"visual":            actVisual(ModeVisual),
-		"visual-line":       actVisual(ModeVisualLine),
-		"visual-swap":       actVisualSwap,
-		"visual-reselect":   actVisualReselect,
-		"select-all":        actSelectAll,
-		"page-up":           actPage(false),
+		"page-up": actPage(false),
 		// スクロールの操作（FR-173。scroll.go）。
 		"half-page-down":                      actHalfPage(true),
 		"half-page-up":                        actHalfPage(false),
@@ -530,37 +515,43 @@ func actOpen(below bool) actionFunc {
 	}
 }
 
-// linePlacements は、行ごとに入力の位置を置く操作（I と A）の、行の中の位置の決め方である（FR-141）。
-// キーは input の表の ID、値は行のテキストから入力を始めるバイトの位置を返す関数である。
-// I は行の最初の空白でない文字の前（空白だけの行と空の行では行末）、A は行末である。
-var linePlacements = map[string]func(line string) int{
-	"insert-line-start": func(line string) int { return len(line) - len(strings.TrimLeft(line, " \t")) },
-	"append-line-end":   func(line string) int { return len(line) },
-}
-
-// actInsert は、i、a、I、A である。入力の位置を置いてインサートモードへ移る。
-// i と a は、カーソルの前と後の 1 つの位置である。
-//
-// I と A は、行の範囲（insertLines）の各行に、linePlacements の決め方で位置を 1 つずつ置き（lineSites）、
-// すべての位置に同時に入力する（startInsertAt）。ノーマルモードでは範囲がカーソルの行だけなので、位置は 1 つで普段のインサートモードになる。
-// ビジュアルモードでは選んだ行のすべてに置く。文字単位と行単位で同じ規則で、モードでは分けない。
-//
-// req: FR-141
-func actInsert(s *State, cmd editcmd.Command) error {
-	first, last, size := s.insertLines()
-	place, perLine := linePlacements[cmd.Action.ID]
-	if !perLine {
-		if cmd.Action.ID == "append" {
+// actInsert は、i と a（after が true）である。カーソルの前か後の 1 つの位置から入力するインサートモードへ移る。
+func actInsert(after bool) actionFunc {
+	return func(s *State, cmd editcmd.Command) error {
+		if after {
 			s.cursor.Byte = nextChar(s.line(s.cursor.Line), s.cursor.Byte)
 		}
 		s.startInsert(cmd, max(cmd.Count, 1))
 		return nil
 	}
-	s.startInsertAt(cmd, max(cmd.Count, 1), s.lineSites(first, last, place))
-	if s.repeatLines.lines == 0 { // . の中では、もう入力を終えて、繰り返した大きさを記録している
-		s.insert.lines = size
+}
+
+// linePlacement は、行ごとに入力の位置を置く操作（I と A）の、行の中の位置の決め方である（FR-141）。
+// 行のテキストから、入力を始めるバイトの位置を返す。
+type linePlacement func(line string) int
+
+// atFirstNonBlank は、行の最初の空白でない文字の前（空白だけの行と空の行では行末）である（I）。
+func atFirstNonBlank(line string) int { return len(line) - len(strings.TrimLeft(line, " \t")) }
+
+// atLineEnd は、行末である（A）。
+func atLineEnd(line string) int { return len(line) }
+
+// actInsertLines は、I と A である。入力の位置を置いてインサートモードへ移る。
+//
+// 行の範囲（insertLines）の各行に、place の決め方で位置を 1 つずつ置き（lineSites）、
+// すべての位置に同時に入力する（startInsertAt）。ノーマルモードでは範囲がカーソルの行だけなので、位置は 1 つで普段のインサートモードになる。
+// ビジュアルモードでは選んだ行のすべてに置く。文字単位と行単位で同じ規則で、モードでは分けない。
+//
+// req: FR-141
+func actInsertLines(place linePlacement) actionFunc {
+	return func(s *State, cmd editcmd.Command) error {
+		first, last, size := s.insertLines()
+		s.startInsertAt(cmd, max(cmd.Count, 1), s.lineSites(first, last, place))
+		if s.repeatLines.lines == 0 { // . の中では、もう入力を終えて、繰り返した大きさを記録している
+			s.insert.lines = size
+		}
+		return nil
 	}
-	return nil
 }
 
 // insertLines は、インサートモードへ移る操作が入力の位置を置く行の範囲と、. のために記録するその大きさを返す（FR-141）。

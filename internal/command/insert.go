@@ -546,11 +546,11 @@ func withinLine(ed buffer.Edit, l int) bool {
 }
 
 // lineSites は、行 first から last までの各行に、place が返すバイトの位置で入力の位置を 1 つずつ置いた列を、上の行から順に返す（FR-141）。
-// place は行のテキストを受け取る。ビジュアルモードの I と A は、ノーマルモードの I と A と同じ関数を渡す（linePlacements）。
+// place は行のテキストを受け取る。ビジュアルモードの I と A は、ノーマルモードの I と A と同じ関数を渡す（actInsertLines）。
 // 位置の列を作る処理はこれだけで、列に同時に入力する処理（typeAtSites）は位置の置き方を知らない。
 //
 // req: FR-141
-func (s *State) lineSites(first, last int, place func(line string) int) []buffer.Position {
+func (s *State) lineSites(first, last int, place linePlacement) []buffer.Position {
 	sites := make([]buffer.Position, 0, last-first+1)
 	for l := first; l <= last; l++ {
 		sites = append(sites, pos(l, place(s.line(l))))

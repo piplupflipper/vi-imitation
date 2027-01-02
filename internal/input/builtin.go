@@ -266,8 +266,8 @@ var (
 		// yy に当たる yank-line は既定のキーを持たず、設定の keymap で Y に割り当てれば Vim の Y に戻る。
 		// req: FR-146
 		{keys: "D", id: "delete-to-line-end", inTable: true},
-		{keys: "C", id: "change-to-line-end", next: editcmd.ModeInsert, desc: "行の末尾まで消して入力する（c$）"},
-		{keys: "S", id: "substitute-line", next: editcmd.ModeInsert, desc: "行を消して入力する（cc）"},
+		{keys: "C", id: "change-to-line-end", inTable: true},
+		{keys: "S", id: "substitute-line", inTable: true},
 		{keys: "Y", id: "yank-to-line-end", inTable: true},
 		{keys: "", id: "yank-line", inTable: true},
 		// ノーマルモードの > と < は、Vim の >> と << と同じく、回数の行数だけ行をずらす（FR-76）。次のキーを待たないので、
@@ -298,13 +298,13 @@ var (
 		// req: FR-477
 		{keys: "<C-a>", id: "increment-at-cursor", inTable: true},
 		{keys: "<C-x>", id: "decrement-at-cursor", inTable: true},
-		{keys: "o", id: "open-below", next: editcmd.ModeInsert, desc: "下に行を足して入力する"},
-		{keys: "O", id: "open-above", next: editcmd.ModeInsert, desc: "上に行を足して入力する"},
-		{keys: "i", id: "insert", next: editcmd.ModeInsert, desc: "カーソルの前から入力する"},
-		{keys: "a", id: "append", next: editcmd.ModeInsert, desc: "カーソルの後から入力する"},
+		{keys: "o", id: "open-below", inTable: true},
+		{keys: "O", id: "open-above", inTable: true},
+		{keys: "i", id: "insert", inTable: true},
+		{keys: "a", id: "append", inTable: true},
 		// I と A は、ビジュアルモードでは選んだ行ごとに同じ位置から同時に入力する（FR-141）。文字単位と行単位で同じである。
-		{keys: "I", id: "insert-line-start", next: editcmd.ModeInsert, modes: MapNormal | MapVisual, desc: "行の最初の空白でない文字の前から入力する（ビジュアルモードでは選んだ行ごと）"},
-		{keys: "A", id: "append-line-end", next: editcmd.ModeInsert, modes: MapNormal | MapVisual, desc: "行の末尾から入力する（ビジュアルモードでは選んだ行ごと）"},
+		{keys: "I", id: "insert-line-start", inTable: true},
+		{keys: "A", id: "append-line-end", inTable: true},
 		// U は、u の向きを逆にしたリドゥである（FR-145）。Vim の U（最後に変えた 1 行をまとめて戻す）は本体に無い。
 		// ビジュアルモードの U（選択を大文字にする）は、オペレーターの表のビジュアルモードだけの行で、変えない。
 		// req: FR-145
@@ -313,20 +313,20 @@ var (
 		{keys: "<C-r>", id: "redo", inTable: true},
 		// Ex コマンド（:w など）の一覧と解釈はコマンドラインの担当で、ここでは切り替えだけを持つ。
 		// ビジュアルモードの : は、選択した行の範囲（'<,'>）を入力した状態で始める。
-		{keys: ":", id: "command-line", next: editcmd.ModeCommandLine, modes: MapNormal | MapVisual, desc: "コマンドラインに入る"},
+		{keys: ":", id: "command-line", inTable: true},
 		// ビジュアルモードへの出入り。ビジュアルモードの中では、同じ種類なら抜け、違う種類なら切り替える。
-		{keys: "v", id: "visual", modes: MapNormal | MapVisual, desc: "文字単位のビジュアルモード"},
-		{keys: "V", id: "visual-line", modes: MapNormal | MapVisual, desc: "行単位のビジュアルモード"},
+		{keys: "v", id: "visual", inTable: true},
+		{keys: "V", id: "visual-line", inTable: true},
 		// ビジュアルモードの o は、カーソルを選択の反対の端へ移す。
-		{keys: "o", id: "visual-swap", modes: MapVisual, desc: "選択の反対の端へ移る"},
+		{keys: "o", id: "visual-swap", inTable: true},
 		// 最後に抜けたビジュアルモードの選択を選び直す（Vim の gv。FR-341）。ビジュアルモードの中では、今の選択と入れ替える（v_gv）。
 		// req: FR-341
-		{keys: "gv", id: "visual-reselect", modes: MapNormal | MapVisual, desc: "直前のビジュアルモードの選択を選び直す（ビジュアルモードでは今の選択と入れ替える）"},
+		{keys: "gv", id: "visual-reselect", inTable: true},
 		// バッファの全体を文字単位のビジュアルモードで選ぶ。カーソルも画面も動かさない（FR-130。#263）。
 		// 既定のキーは、ノーマルモードとビジュアルモードの <Leader>a である（オーナーの決め。#364）。
 		// <Leader> は、LSP と DAP の既定のキー（providerKeys）と同じく、キーマップを作る時点の leader にする（tableKeymap）。
 		// req: FR-130
-		{keys: "<Leader>a", id: "select-all", modes: MapNormal | MapVisual, desc: "カーソルを動かさずにバッファの全体を選ぶ"},
+		{keys: "<Leader>a", id: "select-all", inTable: true},
 		// スクロールの操作（FR-173）。画面の表示領域を動かすので、モーションではなく操作にする。
 		// Vim と同じく、オペレーターの後では使えない（d<PageDown>、d<C-d>、dzt は誤りになる）。
 		// <PageDown> と <C-f>、<PageUp> と <C-b> は、Vim 9.1 と Neovim 0.12.5 と同じく同じ操作である（Neovim の nv_page。#337）。

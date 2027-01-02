@@ -9,6 +9,7 @@ import (
 // 操作の表の行に書く、よく使うモードと性質。
 const (
 	inNormal       = editcmd.MapNormal
+	inVisual       = editcmd.MapVisual
 	inNormalVisual = editcmd.MapNormal | editcmd.MapVisual
 	inInsert       = editcmd.MapInsert
 )
@@ -24,7 +25,7 @@ var (
 
 // operationRows は、このパッケージが実装を持つ操作の、宣言と実装の行を返す。NewOperations が検査して表にする。
 func operationRows() []operation {
-	return slices.Concat(editRows(), viewRows(), operatorRows(), insertRows())
+	return slices.Concat(editRows(), enterRows(), viewRows(), operatorRows(), insertRows())
 }
 
 // toLineEnd は、行末までの対象である（D、C、Y の d$、c$、y$）。
@@ -149,6 +150,75 @@ func editRows() []operation {
 			ID: "redo", Kind: kind, Modes: inNormal, Traits: editsText,
 			Description: "リドゥ",
 		}, impl{action: actUndo(true)}},
+	}
+}
+
+// enterRows は、対象を取らない操作のうち、ほかのモードへ移るもの（とビジュアルモードの選択を変えるもの）の行である。
+// インサートモードへ移る操作は、インサートモードを抜けた時点でドットリピートに記録するので、Repeats を偽にする。
+//
+// req: FR-02
+func enterRows() []operation {
+	const kind, toInsert = editcmd.OpAction, editcmd.ModeInsert
+	return []operation{
+		{editcmd.Operation{
+			ID: "insert", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
+			Description: "カーソルの前から入力する",
+		}, impl{action: actInsert(false)}},
+		{editcmd.Operation{
+			ID: "append", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
+			Description: "カーソルの後から入力する",
+		}, impl{action: actInsert(true)}},
+		// I と A は、ビジュアルモードでは選んだ行ごとに同じ位置から同時に入力する（FR-141）。
+		{editcmd.Operation{
+			ID: "insert-line-start", Kind: kind, Modes: inNormalVisual, NextMode: toInsert, Traits: editsText,
+			Description: "行の最初の空白でない文字の前から入力する（ビジュアルモードでは選んだ行ごと）",
+		}, impl{action: actInsertLines(atFirstNonBlank)}},
+		{editcmd.Operation{
+			ID: "append-line-end", Kind: kind, Modes: inNormalVisual, NextMode: toInsert, Traits: editsText,
+			Description: "行の末尾から入力する（ビジュアルモードでは選んだ行ごと）",
+		}, impl{action: actInsertLines(atLineEnd)}},
+		{editcmd.Operation{
+			ID: "open-below", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
+			Description: "下に行を足して入力する",
+		}, impl{action: actOpen(true)}},
+		{editcmd.Operation{
+			ID: "open-above", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
+			Description: "上に行を足して入力する",
+		}, impl{action: actOpen(false)}},
+		{editcmd.Operation{
+			ID: "change-to-line-end", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
+			Description: "行の末尾まで消して入力する（c$）",
+		}, impl{action: actShorthand("change", toLineEnd)}},
+		{editcmd.Operation{
+			ID: "substitute-line", Kind: kind, Modes: inNormal, NextMode: toInsert, Traits: editsText,
+			Description: "行を消して入力する（cc）",
+		}, impl{action: actShorthand("change", wholeLine)}},
+
+		{editcmd.Operation{
+			ID: "command-line", Kind: kind, Modes: inNormalVisual, NextMode: editcmd.ModeCommandLine, Traits: keepsText,
+			Description: "コマンドラインに入る",
+		}, impl{action: actCommandLine}},
+
+		{editcmd.Operation{
+			ID: "visual", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "文字単位のビジュアルモード",
+		}, impl{action: actVisual(ModeVisual)}},
+		{editcmd.Operation{
+			ID: "visual-line", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "行単位のビジュアルモード",
+		}, impl{action: actVisual(ModeVisualLine)}},
+		{editcmd.Operation{
+			ID: "visual-swap", Kind: kind, Modes: inVisual, Traits: keepsText,
+			Description: "選択の反対の端へ移る",
+		}, impl{action: actVisualSwap}},
+		{editcmd.Operation{
+			ID: "visual-reselect", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "直前のビジュアルモードの選択を選び直す（ビジュアルモードでは今の選択と入れ替える）",
+		}, impl{action: actVisualReselect}},
+		{editcmd.Operation{
+			ID: "select-all", Kind: kind, Modes: inNormalVisual, Traits: keepsText,
+			Description: "カーソルを動かさずにバッファの全体を選ぶ",
+		}, impl{action: actSelectAll}},
 	}
 }
 
