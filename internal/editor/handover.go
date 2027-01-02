@@ -554,13 +554,14 @@ func (e *Editor) askElevate(bs *bufferState, a ex.Action, rest []ex.Action, pe *
 	if pe.dir != "" {
 		what = fmt.Sprintf("ディレクトリ \"%s\" を作れません", pe.dir)
 	}
+	at := e.linePlace(bs)
 	// パスとコマンドが長くても問いの部分が画面の幅で切れないよう、問いを先に置く（PR #234 のレビューの推奨 4）。
 	e.confirming.prompt = &prompt{
 		text: fmt.Sprintf("権限を上げて書き込みますか (y/n)? 権限が足りないので%s（%s で書きます）", what, strings.Join(e.elevateCommand(), " ")),
 		answer: func(k editcmd.Key) bool {
 			switch k {
 			case editcmd.Rune('y'):
-				e.startElevatedSave(bs, a, rest, pe, line)
+				e.startElevatedSave(at, a, rest, pe, line)
 			case editcmd.Rune('n'), editcmd.Esc:
 				e.showError(pe)
 			default:
@@ -582,12 +583,12 @@ type elevatedSave struct {
 	version uint64
 	// skipped は、permissionError の skipped である。
 	skipped []string
-	// action と rest は、書けなかった動作と、その後の動作である。from は、それらと行 line の残りを行うバッファ（動作を行ったときの
-	// カーソルのあるバッファ）である。書き出しの間に、カーソルが別のタブへ移っていても、from で続ける。
+	// action と rest は、書けなかった動作と、同じコマンドのその後の動作である。from は、行 line を打ったバッファである。
+	// 問いか書き出しの間に、カーソルが別のタブへ移っていても、rest は from で行う。line の残りは、移っていれば実行しない（resumeLine）。
 	action ex.Action
 	rest   []ex.Action
 	line   *command.ExLine
-	from   *bufferState
+	from   linePlace
 }
 
 // startElevatedSave は、端末を子プロセスへ渡し、<elevateCommand> tee <パス> にバッファの中身を標準入力で渡して書く（FR-79。基本設計 4.7）。
@@ -596,10 +597,10 @@ type elevatedSave struct {
 // 終わったら elevatedDone が、外での変更の確認の記録を取り直し、buffer/didSave を送る。
 //
 // req: FR-79, FR-116
-func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Action, pe *permissionError, line *command.ExLine) {
+func (e *Editor) startElevatedSave(from linePlace, a ex.Action, rest []ex.Action, pe *permissionError, line *command.ExLine) {
 	target := pe.buf
 	if target == nil || !slices.Contains(e.bufs, target) {
-		target = bs
+		target = from.bs
 	}
 	if e.shell != nil {
 		e.showError(errShellBusy)
@@ -626,7 +627,7 @@ func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Actio
 	e.termJobs.seq++
 	job := &shellJob{
 		bs: target, client: e.op, waitScreen: e.waitScreen(), cancel: func() {}, terminal: true, id: e.termJobs.seq,
-		save: &elevatedSave{path: pe.path, own: pe.own, made: pe.dir, version: target.buf.Version(), skipped: pe.skipped, action: a, rest: rest, line: line, from: bs},
+		save: &elevatedSave{path: pe.path, own: pe.own, made: pe.dir, version: target.buf.Version(), skipped: pe.skipped, action: a, rest: rest, line: line, from: from},
 	}
 	e.shell = job
 	h.RunInTerminal(TerminalJob{ID: job.id, Commands: cmds, Env: e.terminalEnv(e.op)})
@@ -642,7 +643,8 @@ func (e *Editor) startElevatedSave(bs *bufferState, a ex.Action, rest []ex.Actio
 // 別のファイルへの書き出しでは、編集がバッファのファイルへ保存済みなら、断らずに続ける。
 // :wa の続きでは、:wa をやり直して編集も書き出すので、断らない。
 //
-// 整形を <C-c> でやめた行（ex.Line の Interrupted）と、書き出しの間に行を打ったバッファが閉じた行では、残りを実行せずに知らせる。
+// 整形を <C-c> でやめた行（ex.Line の Interrupted）と、待つ間に、行を打ったバッファが閉じたか画面が替わった行では、残りを実行せずに知らせる。
+// 書き出しの失敗は、バッファが閉じていても知らせる。利用者が残りの知らせだけを見ると、書けたと受け取るためである。
 //
 // req: FR-79, FR-116
 func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
@@ -650,18 +652,27 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 	if job.client.detached {
 		return
 	}
+	elev := strings.Join(e.elevateCommand(), " ")
+	var failed error
+	switch {
+	case r.Err != "":
+		failed = fmt.Errorf("E212: %s を書けません: %s", s.path, r.Err)
+	case r.Status != 0:
+		failed = fmt.Errorf("E212: %s を書けません: %s が %d を返しました", s.path, elev, r.Status)
+	}
 	if !slices.Contains(e.bufs, bs) {
-		e.withView(job.client, func(e session) { e.dropRest(e.whyClosed(bs), s.rest, s.line) })
+		e.withView(job.client, func(e session) {
+			if failed != nil {
+				e.showError(failed)
+				return
+			}
+			e.dropRest(e.whyClosed(bs), s.rest, s.line)
+		})
 		return
 	}
 	e.useClient(job.client)
-	elev := strings.Join(e.elevateCommand(), " ")
-	switch {
-	case r.Err != "":
-		e.showError(fmt.Errorf("E212: %s を書けません: %s", s.path, r.Err))
-		return
-	case r.Status != 0:
-		e.showError(fmt.Errorf("E212: %s を書けません: %s が %d を返しました", s.path, elev, r.Status))
+	if failed != nil {
+		e.showError(failed)
 		return
 	}
 	undoNote := ""
@@ -697,8 +708,8 @@ func (e *Editor) elevatedDone(job *shellJob, r TerminalResult) {
 	if s.own || edited && bs.buf.Modified() {
 		s.line.NoteEdited(bs.buf, edited)
 	}
-	if !slices.Contains(e.bufs, s.from) {
-		e.dropRest(e.whyClosed(s.from), s.rest, s.line)
+	if !slices.Contains(e.bufs, s.from.bs) {
+		e.dropRest(e.whyClosed(s.from.bs), s.rest, s.line)
 		return
 	}
 	if s.action.Kind == ex.ActionWriteAll {

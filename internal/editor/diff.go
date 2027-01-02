@@ -514,7 +514,7 @@ func (e *Editor) diffSplit(bs *bufferState, file string) (outcome, error) {
 		return outcome{}, err
 	}
 	e.message = infoMessage(fmt.Sprintf("%s を別のペインで開いて見比べます", filepath.Base(abs)))
-	return handedOff(filepath.Base(abs) + " を別のペインで開くので"), nil
+	return handedOff(abs, " を別のペインで開くので"), nil
 }
 
 // splitForDiff は、client c のペインを端末多重化ソフトの層（Config.SplitPane）で分割し、そこでこの server に繋ぐ編集の client を

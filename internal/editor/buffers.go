@@ -220,18 +220,21 @@ func (n navigator) Navigate(a ex.Action, cursor buffer.Position) (buffer.Positio
 //
 // 起動したときの名前の無い空のバッファで :e すると、bufferState は同じまま buf と state を作り直す（replaceBuffer）。
 // このときも、呼んだ State は捨てた State なので ErrBufferSwitched を返し、再生の残りを作り直した State で続ける。
+// 続けるバッファは、動作の結果（outcome の next）から決め、ErrBufferSwitched を表す switchedError で返す。
 func (n navigator) RunActions(acts []ex.Action, line *command.ExLine) (err error) {
 	e, bs := n.e, n.bs
 	e.syncChanges(bs, n.st.PendingChanges())
 	// 動作は、再生したキーで実行したコマンドのものである。移る理由をキーからの実行にする（switchTo。FR-154）。
 	e.keyActions++
 	defer func() { e.keyActions-- }()
+	next := bs
 	defer func() {
-		if bs.state != n.st {
+		replaced := bs.state != n.st
+		if replaced {
 			bs.replacedInReplay = true
-			if err == nil {
-				err = command.ErrBufferSwitched
-			}
+		}
+		if err == nil && (replaced || next != bs) {
+			err = &switchedError{to: next}
 		}
 	}()
 	for i := 0; i < len(acts); i++ {
@@ -259,9 +262,9 @@ func (n navigator) RunActions(acts []ex.Action, line *command.ExLine) (err error
 		if s := lineStop(out, acts[i+1:], line); s != nil {
 			return s // 行とマクロの残りを実行しなかったことは、handleResult が知らせる
 		}
-	}
-	if e.cur != bs {
-		return command.ErrBufferSwitched
+		if out.next != nil {
+			next = out.next
+		}
 	}
 	return nil
 }
@@ -325,19 +328,19 @@ func (e *Editor) jumpBy(bs *bufferState, cursor buffer.Position, count int) (buf
 // enter は、カーソルのあるタブを bs にする。別のタブから移るときは、移る前の位置をジャンプリストに足し、
 // 移る前のタブを裏のタブ（<C-^> の移り先）にする。
 // bs が別の client のタブなら、移らずにその client のペインへフォーカスを移す（FR-63。focusOwner）。
-// このときだけ、別の所へ頼んだことを表す結果（stopHandedOff）を返す。
+// このときだけ、別の所へ頼んだことを表す結果（stopHandedOff）を返す。ほかのときは、移らずに済んだときも、bs を outcome の next に入れて返す。
 // bs がどのタブでもなければ、読み込んでいる client の新しいタブにする（FR-113）。
 //
 // req: FR-62, FR-113
 func (e *Editor) enter(bs *bufferState) outcome {
 	if e.cur == bs {
-		return outcome{}
+		return movedTo(bs)
 	}
 	if e.activePane.part != nil && e.float == e.activePane.part {
 		// ペインの部品の中で打ったコマンドで移る（:e など）。ペインは閉じずに元の client のタブへ戻ってから移る（component.go）。
 		e.leavePane()
 		if e.cur == bs {
-			return outcome{}
+			return movedTo(bs)
 		}
 	}
 	if f := e.float; f != nil && f.focused {
@@ -345,7 +348,7 @@ func (e *Editor) enter(bs *bufferState) outcome {
 		f.landed = true
 		e.closeFloat(true)
 		if e.cur == bs {
-			return outcome{}
+			return movedTo(bs)
 		}
 	}
 	if bs.owner != nil && bs.owner != e.view {
@@ -354,7 +357,7 @@ func (e *Editor) enter(bs *bufferState) outcome {
 		if bs.owner.suspendID != 0 {
 			where += "（fg で戻れます）" // suspendedNote を、知らせに収まる長さにしたものである（FR-455）
 		}
-		return handedOff(fmt.Sprintf("%s は %sなので", filepath.Base(e.bufferName(bs)), where))
+		return handedOff(e.bufferName(bs), " は "+where+"なので")
 	}
 	if bs.owner == nil {
 		e.addTab(bs)
@@ -364,7 +367,7 @@ func (e *Editor) enter(bs *bufferState) outcome {
 		e.alt = e.cur
 	}
 	e.switchTo(bs)
-	return outcome{}
+	return movedTo(bs)
 }
 
 // gotoBuffer は、from（カーソルのあるタブ）から target へ移る（:b、:bn、:bp、<C-^>、<Tab>）。target が from なら何もしない。
@@ -455,26 +458,33 @@ func (e *Editor) bufferArg(a ex.Action) (*bufferState, error) {
 // Vim の :bd は、バッファを一覧から外すだけで番号とジャンプリストの項目を残すが、ここでは閉じたバッファを持たないので、
 // その項目もジャンプリストから消す。
 //
+// カーソルが bs にあれば、閉じた後にカーソルのあるバッファを outcome の next に入れて返す。
+//
 // req: FR-08, FR-16, FR-64
-func (e *Editor) deleteBuffer(bs *bufferState, a ex.Action) error {
+func (e *Editor) deleteBuffer(bs *bufferState, a ex.Action) (outcome, error) {
 	target, err := e.bufferArg(a)
 	if err != nil {
-		return err
+		return outcome{}, err
 	}
 	if target == nil {
 		target = bs
 	}
 	if target.owner != nil && target.owner != e.view {
-		return fmt.Errorf("バッファ %d は %s のタブなので、閉じません", target.id, ownerName(target))
+		return outcome{}, fmt.Errorf("バッファ %d は %s のタブなので、閉じません", target.id, ownerName(target))
 	}
 	if !a.Force && target.buf.Modified() {
-		return fmt.Errorf("E89: バッファ %d の変更は保存されていません (! を付けると破棄します)", target.id)
+		return outcome{}, fmt.Errorf("E89: バッファ %d の変更は保存されていません (! を付けると破棄します)", target.id)
 	}
-	if p := e.leavePaneToClose(); p != nil {
-		defer e.returnToPane(p)
-	}
+	here := e.cur == bs
+	p := e.leavePaneToClose()
 	e.closeBufferState(target)
-	return nil
+	if p != nil {
+		e.returnToPane(p)
+	}
+	if here {
+		return movedTo(e.cur), nil
+	}
+	return outcome{}, nil
 }
 
 // bufferByName は、:b の名前の引数に当たるバッファを返す（Vim の buflist_findpat を簡単にしたもの）。

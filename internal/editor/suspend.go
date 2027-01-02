@@ -42,7 +42,7 @@ func (e *Editor) suspendClient() (outcome, error) {
 		e.view.suspendID = e.termJobs.seq
 		s.SuspendTerminal(e.termJobs.seq)
 	}
-	return handedOff("シェルの背面へ移るので"), nil
+	return outcome{stop: stopHandedOff, why: "シェルの背面へ移るので"}, nil
 }
 
 // suspendResult は、背面へ移した client c が続いたか、止まれなかった知らせを扱う。止まれなかった理由は、その client に出す。

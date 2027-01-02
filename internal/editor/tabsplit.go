@@ -3,7 +3,6 @@ package editor
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -185,7 +184,7 @@ func (e *Editor) tabSplit(bs *bufferState, a ex.Action) (outcome, error) {
 		})
 	}()
 	e.message = infoMessage(fmt.Sprintf("%s を新しいペインへ切り出します", name))
-	return handedOff(filepath.Base(name) + " を新しいペインへ切り出すので"), nil
+	return handedOff(name, " を新しいペインへ切り出すので"), nil
 }
 
 // tabSplitError は、切り出しの待ち p をやめた理由 err を、元の client が繋いでいればそのメッセージの行に出す。
