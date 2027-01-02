@@ -93,6 +93,10 @@ type Result struct {
 	Changes []buffer.Change
 	// Actions は、Ex コマンドが求めるエディタの動作（保存、終了、ファイルを開く）である。呼び出し側が先頭から順に行う。
 	Actions []ex.Action
+	// Line は、Actions を求めた Ex コマンドの行である。Actions が空でなければ nil でない（行から求めていない動作では、続きの無い行）。
+	// 動作がすべて成り立ち、続きがあれば（ex.Line.More）、呼び出し側は、カーソルのあるバッファの State の ContinueLine に渡す。
+	// Err が ErrBufferSwitched のときは、Actions が空でも、移った先で続ける行が入ることがある。
+	Line *ExLine
 	// Deferred は、拡張機能が結果を保留した（ErrDeferred）操作である。無ければ nil。
 	// 呼び出し側は、結果が届いた時点で State.ApplyDeferred に渡す（FR-18）。
 	// Err が ErrQueryPending のときは、再生中に結果を待つために止めた操作で、State.ResumeReplay に渡す（FR-19）。
@@ -459,6 +463,9 @@ func (s *State) PendingChanges() []buffer.Change {
 // take は、処理を終え（begin と組）、溜めた結果を返し、溜める場所を空にする。
 func (s *State) take() Result {
 	r := s.res
+	if len(r.Actions) > 0 && r.Line == nil {
+		r.Line = newExLine("")
+	}
 	s.res = Result{}
 	s.end()
 	return r

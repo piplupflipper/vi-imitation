@@ -31,7 +31,7 @@ import (
 // 項目はバッファの番号と位置で、上限は Vim と同じ 100 件である。
 // 規則は Vim 9.1（'jumpoptions' が空）に合わせ、手元の Vim 9.1 で getjumplist() を読んで確かめた。
 //
-//   - ジャンプ（jumpMotions のモーション、:s、:g、:d、バッファの切り替え、拡張機能の editor/open による移動）の前の位置を末尾に足し、
+//   - ジャンプ（性質 editcmd.Traits.Jumps のモーション、:s、:g、:d、バッファの切り替え、拡張機能の editor/open による移動）の前の位置を末尾に足し、
 //     指す位置（jumpIdx）を末尾の次にする。<C-o> で戻った途中からジャンプしても、後ろの項目は消さずに末尾に足す
 //   - 同じバッファの同じ行の項目は、新しいものだけを残す（<C-o> と <C-i> の前に整理する。Vim の cleanup_jumplist）
 //   - 末尾の次を指しているときの <C-o> は、現在の位置を末尾に足してから戻る。足す前に、末尾の項目が現在の行と同じなら消す
@@ -212,11 +212,12 @@ func (n navigator) Navigate(a ex.Action, cursor buffer.Position) (buffer.Positio
 //
 // 動作の前に、再生でまだ知らせていない変更を exthost へ送る（:w が書き出す内容と、移る前のバッファの複製を揃える）。
 // :w が外での変更を見つけたら、再生の外と同じく書き込むかを問い（askWrite）、再生はそこで止める。
-// Vim 9.1 も問いでは利用者の答えを待つが、y か n の答えの後にマクロの残りを続ける。ここでは残りを捨てる（#174）。
+// Vim 9.1 も問いでは利用者の答えを待つが、y か n の答えの後にマクロの残りを続ける。ここでは、答えの後に行の残り（:w|q の q）だけを続け、
+// マクロの残りのキーは捨てる（#174）。
 //
 // 起動したときの名前の無い空のバッファで :e すると、bufferState は同じまま buf と state を作り直す（replaceBuffer）。
 // このときも、呼んだ State は捨てた State なので ErrBufferSwitched を返し、再生の残りを作り直した State で続ける。
-func (n navigator) RunActions(acts []ex.Action) (err error) {
+func (n navigator) RunActions(acts []ex.Action, line *command.ExLine) (err error) {
 	e, bs := n.e, n.bs
 	e.syncChanges(bs, n.st.PendingChanges())
 	// 動作は、再生したキーで実行したコマンドのものである。移る理由をキーからの実行にする（switchTo。FR-154）。
@@ -232,24 +233,25 @@ func (n navigator) RunActions(acts []ex.Action) (err error) {
 	}()
 	for i := 0; i < len(acts); i++ {
 		var err error
-		acts, err = e.prepareAction(bs, acts, i) // 待つ間に届いた編集を失わないかを確かめる
+		acts, err = e.prepareAction(bs, acts, i, line) // 待つ間に届いた編集を失わないかを確かめる
 		a := acts[i]
 		if err == nil {
 			err = e.doAction(bs, a)
 		}
 		if errors.Is(err, errChangedOnDisk) {
-			e.askWrite(bs, a, acts[i+1:])
+			e.askWrite(bs, a, acts[i+1:], line)
 			return fmt.Errorf("%w: replay stopped at a write prompt", command.ErrFailed)
 		}
 		var pe *permissionError
 		if errors.As(err, &pe) {
 			// 権限を上げて書くかを問う（FR-79）。問いの答えを待つので、再生はここで止める（:w の上書きの問いと同じ）。
-			e.askElevate(bs, a, acts[i+1:], pe)
+			e.askElevate(bs, a, acts[i+1:], pe, line)
 			return fmt.Errorf("%w: replay stopped at an elevate prompt", command.ErrFailed)
 		}
 		if err != nil {
 			return err
 		}
+		e.actionDone(bs, a, line)
 		if e.quit {
 			// 最後のタブを閉じた client は終わるので、再生の残りは捨てる。
 			return fmt.Errorf("%w: replay stopped because the client quit", command.ErrFailed)

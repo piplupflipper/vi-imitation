@@ -973,16 +973,13 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 	switched := errors.Is(res.Err, command.ErrBufferSwitched)
 	// 再生の途中の外部のコマンドで再生を止めた。誤りではないので知らせない（残りは shellFinished が続ける）。
 	shellPending := errors.Is(res.Err, command.ErrShellPending)
-	// Ex コマンドの動作（:w など）を先に行い、操作の失敗はその後に知らせる。
-	// ex は誤りのコマンドで止まるので、動作はどれも誤りより左のコマンドのものである。
-	// 先に知らせると、:w|foo の E492 が :w の「書き込みました」に上書きされて見えない（Vim は :w の後に E492 を出す）。
-	// 動作が失敗したら、そこで止めてその誤りを知らせ、右のコマンドの誤りは知らせない（Vim は :w が失敗すると右を実行しない）。
-	// :w が外での変更を見つけて問いを出したときも、失敗と同じく右のコマンドの問いと誤りは出さない（runActions）。
-	actionFailed := !e.runActions(bs, res.Actions)
+	// 動作を求めた行は、そこで止まっている。動作がすべて成り立ったら、行の残り（:w|q の q）を、この結果を扱い終えた後に続ける。
+	// マクロの再生が誤りで止まったときは、止まる前のキーの操作が溜めた動作と、操作の失敗の両方がある。動作を先に行い、失敗は後に知らせる。
+	next, actionsDone := e.runActions(bs, res.Actions, res.Line)
+	actionFailed := !actionsDone
 	switch {
 	case res.Confirm != nil && !actionFailed:
 		// Err は確認を求めた E493 なので知らせず、問いを出す（render）。
-		// 左の動作が失敗したら問いを出さない（:w! dir|3,1d。Vim 9.1 は :w が失敗すると右のコマンドを実行しない）。
 		e.confirming.ex, e.confirming.buf = res.Confirm, bs
 	case res.Err != nil && !switched && !shellPending && !queryPending && !actionFailed:
 		e.reportError(res.Err)
@@ -1003,16 +1000,19 @@ func (e *Editor) handleResult(bs *bufferState, res command.Result) error {
 		e.endReplay(bs, shellRest, command.ErrFailed) // 左の動作の失敗は、runActions が知らせた
 	}
 	e.doPendingOpens()
-	if switched {
-		if len(res.Remaining) == 0 {
-			return nil
-		}
+	if switched && len(res.Remaining) > 0 {
 		if e.cur == bs && !replaced {
 			e.endReplay(bs, res.Remaining, command.ErrFailed) // 移った先が無いので、続けられない
 			return nil
 		}
 		next := e.cur
 		return e.handleResult(next, next.state.ContinueReplay(res.Remaining))
+	}
+	if switched {
+		next, res.Err = e.cur, nil
+	}
+	if res.Line != nil && res.Err == nil && !actionFailed {
+		return e.continueLine(next, res.Line)
 	}
 	return res.Err
 }

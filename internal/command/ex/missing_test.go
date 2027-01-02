@@ -44,7 +44,7 @@ func TestMissingSplitCommands(t *testing.T) {
 			{&State{CanTabSplit: func() bool { return false }}, plain},
 			{nil, plain},
 		} {
-			_, err := Execute(buffer.New("a\n"), c.st, 0, tt.cmdline)
+			_, err := execute(buffer.New("a\n"), c.st, 0, tt.cmdline)
 			var e *Error
 			if !errors.As(err, &e) || e.Code != "E492" || e.Error() != c.want {
 				t.Errorf(":%s = %q, want %q", tt.cmdline, err, c.want)
@@ -61,7 +61,7 @@ func TestMissingCommandsYield(t *testing.T) {
 	if err := al.Add(RenameAlias{Name: "split", Min: 2, Target: tabSplitName}, nil); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Execute(buffer.New("a\n"), &State{Aliases: al}, 0, "sp down")
+	res, err := execute(buffer.New("a\n"), &State{Aliases: al}, 0, "sp down")
 	if err != nil || len(res.Actions) != 1 || res.Actions[0].Kind != ActionTabSplit || res.Actions[0].Split != SplitDown {
 		t.Errorf("別名の :sp down = %+v, %v", res.Actions, err)
 	}

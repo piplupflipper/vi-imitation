@@ -72,9 +72,9 @@
 `internal/input` のテストは、架空の操作で、キーの列を解釈する規則を確かめる。
 
 Ex コマンドの表（`internal/command/ex` の `commands`）の行は、キーからも呼べる操作を ID で指し、`internal/command` が、キーで呼んだときと同じ実装を実行する。
-指せるのは、本文もカーソルも変えず、失敗しない操作だけである。
-`internal/command` が操作を実行するのは、`ex.Execute` が `|` の後ろを含む行の全体を処理した後で、操作が失敗しても後ろの動作を続けるためである。
-本文を変える操作を指すと、`command.NewOperations` が誤りを返し、`internal/editor` が panic する。
+指せるのは、キーの後に対象も文字も取らず、インサートモードへ移らない操作だけである。
+ほかの操作を指すと、`command.NewOperations` が誤りを返し、`internal/editor` が panic する。
+操作は、`|` の左のコマンドが成り立った後に実行し、操作が失敗したら、右のコマンドは実行しない（基本設計 4.4「`|` で区切った Ex コマンドの行」）。
 
 提供者へ振り分ける LSP と DAP の操作は、操作の表に無く、宣言を `internal/input` の `providerKeys` に持つ（基本設計 5.5「LSP と DAP の提供者の宣言」）。
 

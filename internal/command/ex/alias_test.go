@@ -41,7 +41,7 @@ func TestAddedAliasLookup(t *testing.T) {
 		{cmdline: "tabm 0", want: []Action{{Kind: ActionTabMove, Count: 0, Text: "0"}}},
 	}
 	for _, tt := range tests {
-		res, err := Execute(buffer.New("a\n"), &State{Aliases: al}, 0, tt.cmdline)
+		res, err := execute(buffer.New("a\n"), &State{Aliases: al}, 0, tt.cmdline)
 		if code := errCode(t, err); code != tt.wantCode {
 			t.Errorf("%s: code = %q, want %q (err = %v)", tt.cmdline, code, tt.wantCode, err)
 			continue
@@ -81,7 +81,7 @@ func TestAliasToGlobal(t *testing.T) {
 		{"vglobal/x/d", "x1\nx2"},
 	} {
 		b := buffer.New("x1\ny1\nx2\ny2\n")
-		if _, err := Execute(b, &State{Aliases: al}, 0, tt.cmdline); err != nil {
+		if _, err := execute(b, &State{Aliases: al}, 0, tt.cmdline); err != nil {
 			t.Errorf("%s: %v", tt.cmdline, err)
 			continue
 		}
@@ -89,7 +89,7 @@ func TestAliasToGlobal(t *testing.T) {
 			t.Errorf("%s: text = %q, want %q", tt.cmdline, got, tt.want)
 		}
 	}
-	if _, err := Execute(buffer.New("x1\n"), &State{Aliases: al}, 0, "keep!/x/d"); errCode(t, err) != "E477" {
+	if _, err := execute(buffer.New("x1\n"), &State{Aliases: al}, 0, "keep!/x/d"); errCode(t, err) != "E477" {
 		t.Errorf(":keep!: err = %v, want E477", err)
 	}
 }
@@ -179,10 +179,10 @@ func TestAliasToExtCommand(t *testing.T) {
 		{cmdline: "2files", wantCode: "E481"},
 		{cmdline: "files!", wantCode: "E477"},
 		{cmdline: "g/a/files", wantCode: "E319"},
-		{cmdline: "w|files", wantCode: "E319"},
+		{cmdline: "w|files", want: []Action{{Kind: ActionWrite}, ext("")}},
 	}
 	for _, tt := range tests {
-		res, err := Execute(buffer.New("a\n"), st, 0, tt.cmdline)
+		res, err := execute(buffer.New("a\n"), st, 0, tt.cmdline)
 		if code := errCode(t, err); code != tt.wantCode {
 			t.Errorf("%s: code = %q, want %q (err = %v)", tt.cmdline, code, tt.wantCode, err)
 			continue
@@ -192,7 +192,7 @@ func TestAliasToExtCommand(t *testing.T) {
 		}
 	}
 	// 拡張機能のコマンドが呼べないとき（拡張機能の口が無い）は、知らないコマンドと同じ E492 にする。
-	if _, err := Execute(buffer.New("a\n"), &State{Aliases: al}, 0, "files"); errCode(t, err) != "E492" {
+	if _, err := execute(buffer.New("a\n"), &State{Aliases: al}, 0, "files"); errCode(t, err) != "E492" {
 		t.Errorf("ExtCommand が nil: err = %v", err)
 	}
 }
@@ -224,7 +224,7 @@ func TestTabSend(t *testing.T) {
 		{cmdline: "g/a/tab.send", wantCode: "E319"},
 	}
 	for _, tt := range tests {
-		res, err := Execute(buffer.New("a\n"), nil, 0, tt.cmdline)
+		res, err := execute(buffer.New("a\n"), nil, 0, tt.cmdline)
 		if code := errCode(t, err); code != tt.wantCode {
 			t.Errorf("%s: code = %q, want %q (err = %v)", tt.cmdline, code, tt.wantCode, err)
 			continue
@@ -265,7 +265,7 @@ func TestTabSplit(t *testing.T) {
 		{cmdline: "g/a/tab.split", wantCode: "E319"},
 	}
 	for _, tt := range tests {
-		res, err := Execute(buffer.New("a\n"), nil, 0, tt.cmdline)
+		res, err := execute(buffer.New("a\n"), nil, 0, tt.cmdline)
 		if code := errCode(t, err); code != tt.wantCode {
 			t.Errorf("%s: code = %q, want %q (err = %v)", tt.cmdline, code, tt.wantCode, err)
 			continue
@@ -319,10 +319,10 @@ func TestSaveWithoutFormat(t *testing.T) {
 	}
 	for _, tt := range tests {
 		b := buffer.New("a\n")
-		if _, err := Execute(b, nil, 0, "s/a/b/"); err != nil {
+		if _, err := execute(b, nil, 0, "s/a/b/"); err != nil {
 			t.Fatal(err)
 		}
-		res, err := Execute(b, nil, 0, tt.cmdline)
+		res, err := execute(b, nil, 0, tt.cmdline)
 		if code := errCode(t, err); code != tt.wantCode {
 			t.Errorf("%s: code = %q, want %q (err = %v)", tt.cmdline, code, tt.wantCode, err)
 			continue
@@ -358,10 +358,10 @@ func TestTabNew(t *testing.T) {
 	for _, tt := range tests {
 		// 未保存の変更があっても、新しいタブで開くので E37 にしない。
 		b := buffer.New("a\n")
-		if _, err := Execute(b, nil, 0, "s/a/b/"); err != nil {
+		if _, err := execute(b, nil, 0, "s/a/b/"); err != nil {
 			t.Fatal(err)
 		}
-		res, err := Execute(b, nil, 0, tt.cmdline)
+		res, err := execute(b, nil, 0, tt.cmdline)
 		if code := errCode(t, err); code != tt.wantCode {
 			t.Errorf("%s: code = %q, want %q (err = %v)", tt.cmdline, code, tt.wantCode, err)
 			continue

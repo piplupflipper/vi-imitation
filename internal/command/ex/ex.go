@@ -85,17 +85,17 @@
 // ファイルを読み込む :r {file} はまだ無く、E319 にする。
 //
 // :b、:bn、:bp の番号と回数は引数でだけ書け、Vim の範囲で書く形（:2b、:3bn）は E481 にする。
-// :b、:bn、:bp、:e は、移った先のバッファでは "|" の後のコマンドを続けない。後のコマンドは移る前のバッファで実行する
-// （動作は呼び出し側が Execute の後に行うため）。
 //
 // 拡張機能のコマンドは、ID と完全に一致する名前だけで呼べ、本体のコマンドの名前か省略形と同じ ID は本体のコマンドを優先する。
-// 引数は行末までの文字列で、"|" で区切らない。範囲と "!" は取らず、:w などの動作を返すコマンドの後には置けない（E319）。
+// 引数は行末までの文字列で、"|" で区切らない。範囲と "!" は取らない。
 //
 // :w、:wq、:x の範囲は、バッファ全体（:%w、:1,$w）だけを受け付け、一部の行（:2,3w）は E319 にする。
 // Action は書き出す行の範囲を持たないので、一部の行の書き出しには対応していない。
 // :q の範囲は、Vim と同じくウィンドウの番号を数える。ウィンドウは 1 つなので、:0q、:1q、:$q、:.q は :q と同じで、:2q は E16 にする。
 //
-// コマンドは "|" で区切って続けられる（:w|q、:e foo|q）。
+// コマンドは "|" で区切って続けられる（:w|q、:e foo|q）。左から 1 件ずつ実行し、前のコマンドが成り立ったら、その後のバッファとカーソルで
+// 次のコマンドを実行する。:b 2|d は移った先の行を消し、:w|s/a/b/ は置き換える前の内容を書く。呼び出し側が行う動作を挟むために、
+// Execute は、動作を求めるコマンドを 1 件実行するたびに戻る（Line）。
 // ファイル名や回数を取るコマンドでは、"\" の付かない最初の "|" で引数が終わり、"\|" は "|" そのものになる。
 // :s は、パターンと置換の文字列の中の "|" を区切りとせず、フラグと回数の後の "|" で終わる。
 // :g と :v は、Vim と同じく "|" を含めて行末までを cmd として受け取り、cmd の中の "|" は印の付いた行ごとに区切る。
@@ -108,7 +108,7 @@
 // "|" が続く範囲（:10|）では E16 にする。負の行番号はどれでも E16 にする。Vim 9.1 の Ex モードでない動作に合わせている。
 //
 // 逆順の範囲（:4,2d）は、コマンドに付けたときは E493 で失敗し、Result.Confirm で「入れ替えてよいか」の確認を求める。
-// 呼び出し側が確認を得たら Confirm.Resume で入れ替えて続きを実行し、断られたら何もしない（Vim 9.1 の対話の動作と同じ）。
+// 呼び出し側が確認を得たら Confirm.Accept の行で入れ替えて続きを実行し、断られたら何もしない（Vim 9.1 の対話の動作と同じ）。
 // 確認を求めない呼び出し側は、E493 をそのまま誤りとして示せばよい（Vim 9.1 が -c やスクリプトで実行したときと同じ）。
 // :g の cmd の中の逆順の範囲は、確認を求めずに E16 にする（Vim 9.1 と同じ）。
 // コマンド名の無い逆順の範囲は、"|" が続かなければ後の行へ移り（:4,2 は 2 行目）、"|" が続けば E16 にする（Vim 9.1 と同じ）。
@@ -210,12 +210,7 @@ const (
 	ActionSuspend
 	// ActionOperation は、キーからも呼べる操作を実行する動作である。Operation に操作を入れる。
 	// 操作の実装は internal/command にあり、State が、この動作を呼び出し側へ返さずに実行する。
-	//
-	// 呼べるのは、本文もカーソルも変えず、失敗しない操作だけである。
-	// State が操作を実行するのは、Execute が行の全体（"|" の後ろを含む）を処理した後で、操作が失敗しても後ろの動作を続けるためである。
-	// 本文を変える操作を呼ぶと、:w|<操作> では保存の成否が分かる前に本文が変わり、:<操作>|d では :d が先に本文を変える。
-	// 本文を変えないことは、internal/command が、表を作るときと、操作を実行する前に確かめる。カーソルを変えないことと失敗しないことは、
-	// 行を足す人が確かめる。
+	// 呼べるのは、対象（モーションなど）を取らない操作だけである。操作が失敗したら、"|" の後ろのコマンドは実行しない。
 	ActionOperation
 )
 
@@ -425,9 +420,9 @@ type Result struct {
 	Cursor int
 	// Move は、カーソルを動かしたかと、列の置き方である。Vim 9.1 の既定（'startofline' がオン）に合わせる。
 	Move CursorMove
-	// Actions は、呼び出し側が先頭から順に行う動作である。
-	// 動作が失敗したら（:wq の ActionWrite の書き出しの失敗など）、残りの動作は行わずに捨て、誤りを利用者に示す。
-	// 例えば :wq で書き出しに失敗したら終了しない。
+	// Actions は、最後に実行したコマンド 1 件が求める、呼び出し側が先頭から順に行う動作である（:wq は ActionWrite と ActionQuit の 2 つ）。
+	// 動作が失敗したら（:wq の ActionWrite の書き出しの失敗など）、残りの動作と、行の残りのコマンドは行わずに捨て、誤りを利用者に示す。
+	// 例えば :wq と :w|q で書き出しに失敗したら終了しない。すべて成り立ったら、行の残りを続ける（Line）。
 	Actions []Action
 	// Changes は、バッファに適用した変更を適用した順に並べたものである。
 	// 拡張機能へ差分を送る（FR-16）ときに使う。
@@ -435,7 +430,7 @@ type Result struct {
 	// Deletions は、:d が消した行を、消した順に並べたものである。
 	Deletions []Deletion
 	// Confirm は、続きを実行する前に利用者の確認が要るときに nil でない。このとき Execute は E493 の *Error も返す。
-	// 確認が得られたら Confirm.Resume で続きを実行する。
+	// 確認が得られたら Confirm.Accept の行で続きを実行する。
 	Confirm *Confirm
 	// Jumped は、ジャンプに当たるコマンド（置き換えた :s、印を付けた行のある :g と :v、:d）を実行したかである。
 	// 呼び出し側は、Execute を呼ぶ前のカーソルの位置をジャンプリストに記録する（Vim 9.1 の setpcmark と同じ）。
@@ -459,42 +454,46 @@ type Confirm struct {
 	// src と base は、確認を求めたコマンドから後のコマンドラインと、その先頭のコマンドラインの中の位置である。
 	src  string
 	base int
+	// line は、確認を求めたコマンドの行である。
+	line *Line
 }
 
-// Resume は、確認が得られたときに、確認を求めたコマンドの逆順の範囲を入れ替えて、そのコマンドから後を実行する。
-// 確認を求めた Execute の後、バッファと st を変えずに呼ぶ。返す値は Execute と同じで、続くコマンドがまた確認を求めることもある。
-// Resume で行った編集は、確認を求めた Execute とは別のアンドゥの単位になる。
+// Accept は、確認が得られたときに、確認を求めたコマンドの逆順の範囲を入れ替えて、そのコマンドから続ける行を返す。
+// 呼び出し側は、確認を求めた Execute の後、バッファを変えずに、返した行を Execute に渡す。続くコマンドがまた確認を求めることもある。
 //
 // req: FR-08
-func (cf *Confirm) Resume(b *buffer.Buffer, st *State) (Result, error) {
-	if st == nil {
-		st = &State{}
-	}
-	c := &execCtx{b: b, st: st, cursor: clampLine(b, cf.cursor), swapBackwards: true}
-	b.BeginUndoGroup()
-	defer b.EndUndoGroup()
-	err := c.runLine(cf.src, cf.base)
-	return c.res(), err
+func (cf *Confirm) Accept() *Line {
+	l := cf.line
+	l.src, l.base, l.more, l.confirmed = cf.src, cf.base, true, cf
+	return l
 }
 
-// Execute は、コマンドラインの文字列 cmdline を Ex コマンドとして解析し、バッファ b に対して実行する。
+// Execute は、行 l の残りの Ex コマンドを左から 1 件ずつ解析し、バッファ b に対して実行する。
 // cursor は実行する前のカーソルの行（0 始まり）で、バッファの外を指していれば最も近い行に丸める。
-// cmdline の先頭の ":" と空白は読み飛ばし、"|" で区切った複数のコマンドを順に実行する（:w|q）。
+// コマンドの先頭の ":" と空白は読み飛ばす。
 // st は呼び出しをまたいで保つ状態で、Execute が更新する。nil なら、この呼び出しの中だけの状態を使う。
+//
+// 呼び出し側の動作（Result.Actions）か外部のコマンド（Result.Shell）を求めるコマンドを 1 件実行したら、右のコマンドを実行せずに戻る。
+// 右のコマンドは、動作の後のバッファとカーソルで実行するためである（:w|q、:b 2|d）。l.More が真なら、呼び出し側は、動作が成り立った後に、
+// 同じ l でもう一度呼ぶ（Line の doc）。
 //
 // 1 回の Execute で行った編集は、アンドゥの 1 単位にまとめる（:g で多数の行を消しても u 1 回で戻る）。
 // 誤りは *Error で返す。誤りを返した場合も、それまでに行った編集はバッファに残り、Result に記録される。
 // "|" で区切ったコマンドの途中で誤りがあれば、残りのコマンドは実行しない。
 //
 // req: FR-08
-func Execute(b *buffer.Buffer, st *State, cursor int, cmdline string) (Result, error) {
+func Execute(b *buffer.Buffer, st *State, cursor int, l *Line) (Result, error) {
 	if st == nil {
 		st = &State{}
 	}
-	c := &execCtx{b: b, st: st, cursor: clampLine(b, cursor)}
+	c := &execCtx{b: b, st: st, cursor: clampLine(b, cursor), line: l}
+	if cf := l.confirmed; cf != nil {
+		l.confirmed = nil
+		c.cursor, c.swapBackwards = clampLine(b, cf.cursor), true
+	}
 	b.BeginUndoGroup()
 	defer b.EndUndoGroup()
-	err := c.runLine(cmdline, 0)
+	err := l.run(c)
 	return c.res(), err
 }
 
@@ -505,15 +504,15 @@ type execCtx struct {
 	cursor int // 0 始まりの行
 	move   CursorMove
 	// inGlobal は、:g の中で実行しているかどうかである。:g の入れ子を禁じるのに使う。
-	inGlobal  bool
+	inGlobal bool
+	// line は、実行している行である。
+	line      *Line
 	actions   []Action
 	changes   []buffer.Change
 	deletions []Deletion
-	// wroteVersion は、編集中のファイルへの ActionWrite を返した時点の版である。返していなければ nil である。
-	wroteVersion *uint64
 	// replaced は、行の置き換えの記録である。:g が、印を付けた行の番号を編集に合わせて動かすのに使う。
 	replaced []lineReplace
-	// swapBackwards は、次に解析するコマンドの逆順の範囲を、確認を求めずに入れ替えるかどうかである（Confirm.Resume）。
+	// swapBackwards は、次に解析するコマンドの逆順の範囲を、確認を求めずに入れ替えるかどうかである（Confirm.Accept）。
 	// 1 つのコマンドを解析したら false に戻す。
 	swapBackwards bool
 	// confirm は、確認を求めて止めたときの続きである。
@@ -560,7 +559,9 @@ func (c *execCtx) apply(edits ...buffer.Edit) error {
 	return nil
 }
 
-// runLine は、"|" で区切った Ex コマンドの列 src を順に実行する。base は、src の先頭がコマンドラインの何バイト目かである（誤りの位置に使う）。
+// runLine は、:g の cmd と別名の呼び出しのように、コマンドの中から呼ぶ、"|" で区切った Ex コマンドの列 src を、終わりまで順に実行する。
+// base は、src の先頭がコマンドラインの何バイト目かである（誤りの位置に使う）。
+// :g の中で使えるコマンドと、別名が呼ぶコマンドは、呼び出し側の動作を求めないので、途中で戻らない（行を実行するのは Line.run）。
 //
 // req: FR-08
 func (c *execCtx) runLine(src string, base int) error {
@@ -668,7 +669,7 @@ func (c *execCtx) runOne(src string, base int) (next string, nextPos int, more b
 		// :g の cmd の中では確認を求めず、次の check で E16 にする（Vim 9.1 は global_busy の間は確認しない）。
 		if r.line1 > r.line2 && !c.inGlobal {
 			if !swap {
-				c.confirm = &Confirm{Prompt: "範囲が逆順です。入れ替えますか (y/n)?", cursor: startCursor, src: src[cmdStart:], base: base + cmdStart}
+				c.confirm = &Confirm{Prompt: "範囲が逆順です。入れ替えますか (y/n)?", cursor: startCursor, src: src[cmdStart:], base: base + cmdStart, line: c.line}
 				return "", 0, false, errAt(r.pos, codeBackwardsRange, "範囲が逆順です")
 			}
 			r.line1, r.line2 = r.line2, r.line1
@@ -762,9 +763,7 @@ func extCommandName(src string) string {
 // 名前は省略できず、ID と完全に一致したときだけ拡張機能のコマンドとする。
 // 本体のコマンドの名前か省略形と同じ ID（"w"、"write"、"s" など）は、本体のコマンドを優先する。
 // 範囲と "!" は取らず、付ければ E481 と E477 にする（ビジュアルモードの : が入れる '<,'> も E481。Vim の -range なしと同じ）。
-// :g の cmd の中と、同じ行の前のコマンドが動作（Result.Actions。:w|acp.prompt の :w）を積んだ後は E319 にする。
-// 動作は呼び出し側が Execute の後に行うので、後に置いた拡張機能のコマンドが先に動き、:w が拡張機能の編集の後の内容を書き出すためである。
-// バッファの中で済むコマンド（:s/a/b/|acp.prompt）の後には置ける。
+// :g の cmd の中では E319 にする。
 // 引数は、ID の後の空白を除いた行末までで、"|" を区切りとしない（Vim の -bar を付けない利用者定義のコマンドと同じ）。
 //
 // 名前が、拡張機能のコマンドへ付け替える別名（設定ファイルの別名。FR-150）に当たれば、付け替えた先のコマンドを同じ規則で実行する。
@@ -791,10 +790,6 @@ func (c *execCtx) runExtCommand(s *scanner, r lineRange) (done bool, err error) 
 	switch {
 	case c.inGlobal:
 		return true, errAt(namePos, codeNotAvailable, ":global の中では使えません: %s", id)
-	case len(c.actions) > 0:
-		// 前のコマンドの動作（:w の書き出しなど）は、呼び出し側が Execute の後に行う。
-		// 拡張機能のコマンドの問い合わせはそれより先に行われるので、Vim の左から右の順を保てない。
-		return true, errAt(namePos, codeNotAvailable, ":w などの後には拡張機能のコマンドを置けません: %s", id)
 	case r.count > 0:
 		return true, errAt(r.pos, codeNoRange, "範囲は使えません")
 	}

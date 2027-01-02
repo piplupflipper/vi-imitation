@@ -170,21 +170,21 @@ func (s *State) playKeys(keys []editcmd.Key, n int) {
 		if len(keys) == 0 {
 			return
 		}
-		for i := 0; i < len(keys); i++ {
+		for i, k := range keys {
 			if s.interrupted() {
+				s.res.Confirm, s.res.Err = nil, nil // 確認の答えを待っていれば、確認もやめる
 				s.stopInterrupted()
 				return
 			}
-			s.feed(keys[i])
-			if cf := s.res.Confirm; cf != nil && i+1 < len(keys) {
-				s.res.Confirm, s.res.Err = nil, nil
-				i++
-				if keys[i] == editcmd.Rune('y') {
-					res, err := cf.Resume(s.buf, &s.Ex)
-					s.applyExResult(res, err)
-				}
+			if s.res.Confirm != nil {
+				s.answerConfirm(k)
+			} else {
+				s.feed(k)
 			}
 			if s.res.Err != nil {
+				if s.res.Confirm != nil && i+1 < len(keys) {
+					continue // 次のキーで答える
+				}
 				if suspendsReplay(s.res.Err) {
 					s.res.Remaining = append(s.res.Remaining, ReplaySegment{Keys: keys[i+1:], Count: 1, Depth: s.playDepth, undo: s.playUndo, work: s.work})
 					if rest := n - iter - 1; rest > 0 {
@@ -194,6 +194,15 @@ func (s *State) playKeys(keys []editcmd.Key, n int) {
 				return
 			}
 		}
+	}
+}
+
+// answerConfirm は、再生の途中の Ex コマンドが求めた確認（Result.Confirm）に、マクロのキー k で答える。"y" なら続きを実行する。
+func (s *State) answerConfirm(k editcmd.Key) {
+	cf := s.res.Confirm
+	s.res.Confirm, s.res.Err = nil, nil
+	if k == editcmd.Rune('y') {
+		s.runLine(&ExLine{Line: cf.Accept()})
 	}
 }
 
@@ -224,10 +233,13 @@ func (s *State) stopInterrupted() {
 // Depth は、Keys を再生していたときの入れ子の深さ（playDepth）である。続き（ContinueReplay、ResumeReplay）はこの深さで再生するので、
 // 待ちを挟む再帰のマクロ（qa<Space>ff<Esc>@aq。拡張機能の結果、外部のコマンド、別のバッファへの移動で止まる）も、
 // 待ちを挟まない再帰と同じく maxPlayDepth で止まる（PR #249 の 4 回目の確認の必須）。0 なら 1 として扱う。
+//
+// Line が nil でなければ、キーを再生する代わりに、別のバッファへ移って止まった Ex コマンドの行（:w|b 2|d の d）の残りを実行する（runLine）。
 type ReplaySegment struct {
 	Keys  []editcmd.Key
 	Count int
 	Dot   *editcmd.Command
+	Line  *ExLine
 	Depth int
 	// undo は、この再生が部品へ移る前に作ったアンドゥの単位の控えである（replayundo.go）。State が付け、呼び出し側は触らない。
 	undo *replayUndo
@@ -303,10 +315,11 @@ func (s *State) playSegments(segs []ReplaySegment) {
 	outer := s.playDepth
 	defer func() { s.playDepth = outer }()
 	for i, seg := range segs {
-		if (seg.Dot != nil || s.res.Err != nil) && !suspendsReplay(s.res.Err) {
+		asked := s.res.Confirm != nil && len(seg.Keys) > 0 // 行の残りが求めた確認には、続くキーで答える（playKeys）
+		if (seg.Dot != nil || s.res.Err != nil) && !suspendsReplay(s.res.Err) && !asked {
 			s.settle()
 		}
-		if s.res.Err != nil {
+		if s.res.Err != nil && !asked {
 			s.stopSegments(segs[i:])
 			return
 		}
@@ -316,6 +329,10 @@ func (s *State) playSegments(segs []ReplaySegment) {
 		}
 		// 止める前に再生していた深さで続ける（ReplaySegment.Depth）。続く印の前の settle も、この深さで実行する。
 		s.playDepth = max(seg.Depth, 1)
+		if seg.Line != nil {
+			s.runLine(seg.Line)
+			continue
+		}
 		s.playKeys(seg.Keys, seg.Count)
 	}
 }

@@ -126,7 +126,7 @@ Vim の `nmap` と同じ動作で、キーの列の右辺も、オペレータ�
 コマンドラインを打ったことにするキーの列（`":nohlsearch<CR>"`）を使わずに、Ex コマンドを直接呼ぶためである。
 
 `command` は、コマンドラインで打ったときと同じ処理で実行する。
-実行するのは `internal/command` の `State.runCommandLine` で、`ex.Execute` と、結果を反映する `applyExResult` を呼ぶ。
+実行するのは `internal/command` の `State.runCommandLine` で、`ex.Execute` と、結果を反映する `applyExResult` を呼ぶ（`State.runLine`）。
 コマンドラインで打ったときと違い、コマンドラインモードへ移らないのでコマンドラインを出さず、打った行として残さない。
 コマンドラインの履歴（FR-446、基本設計 7.4「入力の履歴」）にも積まない。
 履歴に積まない点は、Vim 9.1 の `<Cmd>` の割り当てと同じである。

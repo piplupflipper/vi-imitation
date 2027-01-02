@@ -158,7 +158,7 @@ func TestSetCompleteMode(t *testing.T) {
 	opts := &fakeOptions{}
 	st := &State{Options: opts}
 	for _, line := range []string{"set wildmode=longest:full,full", "option.set commandLine.completeMode noselect:full", "set wildignorecase pumheight=12"} {
-		if _, err := Execute(buffer.New("x\n"), st, 0, line); err != nil {
+		if _, err := execute(buffer.New("x\n"), st, 0, line); err != nil {
 			t.Errorf("%s: %v", line, err)
 		}
 	}
@@ -170,7 +170,7 @@ func TestSetCompleteMode(t *testing.T) {
 		t.Errorf("sets = %q, want %q", opts.sets, want)
 	}
 	for _, line := range []string{"set wildmode=list:full", "option.set commandLine.completeMode full,,full"} {
-		_, err := Execute(buffer.New("x\n"), st, 0, line)
+		_, err := execute(buffer.New("x\n"), st, 0, line)
 		if e := (*Error)(nil); !errors.As(err, &e) || e.Code != codeInvalidArg {
 			t.Errorf("%s = %v, want E474", line, err)
 		}
@@ -215,7 +215,7 @@ func TestEscapeFileArg(t *testing.T) {
 		}
 		// :e と :w で開くファイルの名前も同じになる。
 		for _, cmd := range []string{"e ", "w "} {
-			res, err := Execute(buffer.New("x\n"), st, 0, cmd+tt.arg)
+			res, err := execute(buffer.New("x\n"), st, 0, cmd+tt.arg)
 			if err != nil || len(res.Actions) != 1 || res.Actions[0].File != tt.name {
 				t.Errorf(":%s%s = %+v, %v", cmd, tt.arg, res.Actions, err)
 			}

@@ -31,8 +31,8 @@ func TestExtCommand(t *testing.T) {
 		{name: "引数なし", cmdline: "dap.start", want: []Action{ext("dap", "dap.start", "")}},
 		{name: "| と \" は引数に含める", cmdline: `acp.prompt a|q "b"`, want: []Action{ext("acp", "acp.prompt", `a|q "b"`)}},
 		{name: "バッファの中で済むコマンドの後", cmdline: "s/a/X/|acp.prompt x", want: []Action{ext("acp", "acp.prompt", "x")}},
-		{name: "動作を返すコマンドの後", cmdline: "w|acp.prompt x", wantCode: "E319"},
-		{name: "動作を返すコマンドの後（:e）", cmdline: "e foo|dap.start", wantCode: "E319"},
+		{name: "動作を返すコマンドの後", cmdline: "w|acp.prompt x", want: []Action{{Kind: ActionWrite}, ext("acp", "acp.prompt", "x")}},
+		{name: "動作を返すコマンドの後（:e）", cmdline: "e foo|dap.start", want: []Action{{Kind: ActionEdit, File: "foo"}, ext("dap", "dap.start", "")}},
 		{name: "本体のコマンドを優先", cmdline: "w", want: []Action{{Kind: ActionWrite}}},
 		{name: "本体の省略形と始まりが同じ ID", cmdline: "edit-x y", want: []Action{ext("x", "edit-x", "y")}},
 		{name: "省略形では呼べない", cmdline: "acp.prom x", wantCode: "E492"},
@@ -44,7 +44,7 @@ func TestExtCommand(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := buffer.New("a\nb\n")
-			res, err := Execute(b, st, 0, tt.cmdline)
+			res, err := execute(b, st, 0, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -54,7 +54,7 @@ func TestExtCommand(t *testing.T) {
 		})
 	}
 	// ExtCommand が nil なら、拡張機能のコマンドは呼べない。
-	if _, err := Execute(buffer.New("a\n"), nil, 0, "acp.prompt x"); errCode(t, err) != "E492" {
+	if _, err := execute(buffer.New("a\n"), nil, 0, "acp.prompt x"); errCode(t, err) != "E492" {
 		t.Errorf("ExtCommand が nil: err = %v", err)
 	}
 }

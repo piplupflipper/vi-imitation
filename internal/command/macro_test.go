@@ -279,7 +279,7 @@ func (n *recordNav) Navigate(ex.Action, buffer.Position) (buffer.Position, bool,
 	return buffer.Position{}, false, errors.New("unexpected")
 }
 
-func (n *recordNav) RunActions(acts []ex.Action) error {
+func (n *recordNav) RunActions(acts []ex.Action, _ *ExLine) error {
 	n.got = append(n.got, acts)
 	for _, a := range acts {
 		if a.Kind == ex.ActionBuffer {
@@ -306,8 +306,8 @@ func TestReplayExActions(t *testing.T) {
 	if len(last.Actions) != 0 {
 		t.Errorf("Actions = %+v", last.Actions)
 	}
-	// 1 行目の :w は x の前に行い、2 行目の :w|bn は 2 つの動作を 1 回で渡す。
-	if got := fmt.Sprint(len(nav.got), len(nav.got[0]), len(nav.got[len(nav.got)-1])); got != "2 1 2" {
+	// 1 行目の :w は x の前に行い、2 行目の :w|bn は動作を 1 つずつ渡す。
+	if got := fmt.Sprint(len(nav.got), len(nav.got[0]), len(nav.got[len(nav.got)-1])); got != "3 1 1" {
 		t.Errorf("RunActions の呼び出し = %+v", nav.got)
 	}
 	if got := s.buf.Text(); got != "bc" {
@@ -321,6 +321,41 @@ func TestReplayExActions(t *testing.T) {
 	res = feedKeys(s, ":bn<CR>")
 	if last := res[len(res)-1]; len(last.Actions) != 1 || len(nav.got) != 0 {
 		t.Errorf("再生の外: Actions = %+v, RunActions = %+v", last.Actions, nav.got)
+	}
+}
+
+// マクロの再生の途中の Ex の行が別のバッファへ移ったら、行の残りを、再生の残りのキーより先に、移った先のバッファで実行する。
+// 行の残りが求めた確認には、続くキーで答える。行の残りが失敗したら、再生も止まる。
+//
+// req: FR-05, FR-08
+func TestReplayLineAcrossBuffers(t *testing.T) {
+	for _, tt := range []struct{ macro, left, right, rest string }{
+		{":s/a/X/|bn|2d\rx", "Xbc", "1\n33", ""},
+		{":bn|3,2d\ryx", "abc", "", ""},
+		{":bn|3,2d\rnx", "abc", "\n22\n333", ""},
+		{":bn|foo\rx", "abc", "1\n22\n333", "E492"},
+		{":bn|w|2d|bn|d\rx", "abc", "1\n333", "switch"},
+	} {
+		a, b := setup(t, "|abc"), setup(t, "|1\n22\n333")
+		nav := &recordNav{}
+		a.Navigator, b.Navigator = nav, nav
+		a.registers.Set('a', Register{Text: tt.macro})
+		rs := feedKeys(a, "@a")
+		r := rs[len(rs)-1]
+		if !errors.Is(r.Err, ErrBufferSwitched) {
+			t.Errorf("%q: 移った後の err = %v", tt.macro, r.Err)
+			continue
+		}
+		r = b.ContinueReplay(r.Remaining)
+		got := ""
+		if e := (*ex.Error)(nil); errors.As(r.Err, &e) {
+			got = e.Code
+		} else if errors.Is(r.Err, ErrBufferSwitched) {
+			got = "switch"
+		}
+		if got != tt.rest || a.buf.Text() != tt.left || b.buf.Text() != tt.right {
+			t.Errorf("%q: 移る前 = %q, 移った後 = %q, err = %v, want %q, %q, %q", tt.macro, a.buf.Text(), b.buf.Text(), r.Err, tt.left, tt.right, tt.rest)
+		}
 	}
 }
 

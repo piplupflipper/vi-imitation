@@ -11,6 +11,7 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/ext"
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/command"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
 	"github.com/piplupflipper/vi-imitation/internal/diff"
 	"github.com/piplupflipper/vi-imitation/internal/exthost"
@@ -189,22 +190,26 @@ func (e *Editor) writeAll(force, clientOnly bool) (first error) {
 	return first
 }
 
-// prepareAction は、続けて行う動作 acts の i 番目を行う直前に呼ぶ。i 番目がバッファを閉じるか本文を捨てる動作（:q、:qa、:bd、:e）で、
+// prepareAction は、行 line が求めた動作 acts の i 番目を行う直前に呼ぶ。i 番目がバッファを閉じるか本文を捨てる動作（:q、:qa、:bd、:e）で、
 // ! が無ければ、待つ間に届いた編集を失わないように、次を行う（#1265）。
 //
 // 保存の前の整形と問いを待つ間に届いた拡張機能の編集は、まだ本文に入っていない（hold）。ex が済ませた未保存の変更の確認（E37）にも、
 // 書き出した中身にも入っていないので、そのまま閉じると失う。そこで、先に本文へ適用する（applyHeldEdits）。適用して本文が変わったら、
 //
-//   - 前に :wa があれば、i 番目の前に :wa をもう 1 つ入れた動作の列を返し、編集も書き出してから続けさせる（:wqa、:wa|q）。
+//   - 行が前に :wa を行っていれば、i 番目の前に :wa をもう 1 つ入れた動作の列を返し、編集も書き出してから続けさせる（:wqa、:wa|q）。
 //     保存のたびに編集する拡張機能があっても終わるように、入れるのは 1 回だけにする
 //   - :q と :e が bs の変更を捨てるなら、E37 を返す（quitTab と edit は確かめないため）。:qa と :bd と、:q がほかのバッファの
 //     変更を捨てるときは、それぞれの動作が自分で確かめて断る
 //
+// 権限を上げた書き出しの間に bs が編集されていれば（ex.Line の EditedMeanwhile。elevatedDone）、bs の変更を捨てる :q と :e を同じ E37 で断る。
 // 保存が自分で適用した整形の結果は、書き出した中身に入っているので、断る理由にしない。
 //
 // req: FR-08
-func (e *Editor) prepareAction(bs *bufferState, acts []ex.Action, i int) ([]ex.Action, error) {
+func (e *Editor) prepareAction(bs *bufferState, acts []ex.Action, i int, line *command.ExLine) ([]ex.Action, error) {
 	a := acts[i]
+	if discardsUnchecked(a) && line.EditedMeanwhile(bs.buf) {
+		return acts, e.editedMeanwhile(bs, a)
+	}
 	changed, own := false, false
 	for _, o := range e.discardedBy(bs, a) {
 		if e.applyHeldEdits(o) && o.buf.Modified() {
@@ -215,15 +220,16 @@ func (e *Editor) prepareAction(bs *bufferState, acts []ex.Action, i int) ([]ex.A
 	if !changed {
 		return acts, nil
 	}
+	done := line.Done()
 	isWriteAll := func(a ex.Action) bool { return a.Kind == ex.ActionWriteAll }
-	if j := slices.IndexFunc(acts[:i], isWriteAll); j >= 0 && !slices.ContainsFunc(acts[j+1:i], isWriteAll) {
-		return slices.Insert(slices.Clone(acts), i, acts[j]), nil
+	if j := slices.IndexFunc(done, isWriteAll); j >= 0 && !slices.ContainsFunc(done[j+1:], isWriteAll) {
+		return slices.Insert(slices.Clone(acts), i, done[j]), nil
 	}
 	if !own || !discardsUnchecked(a) {
 		return acts, nil
 	}
 	wrote := func(a ex.Action) bool { return a.Kind == ex.ActionWrite || isWriteAll(a) }
-	if !slices.ContainsFunc(acts[:i], wrote) {
+	if !slices.ContainsFunc(done, wrote) {
 		// 書き出しは別のコマンドだった（マクロの :w<CR>:q<CR>）ので、:q だけを打ったときと同じ文で断る。
 		return acts, errNoWrite
 	}

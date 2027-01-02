@@ -283,7 +283,7 @@ func (n *jumpCountNav) Navigate(ex.Action, buffer.Position) (buffer.Position, bo
 	return buffer.Position{}, false, errors.New("unexpected")
 }
 
-func (n *jumpCountNav) RunActions([]ex.Action) error { return nil }
+func (n *jumpCountNav) RunActions([]ex.Action, *ExLine) error { return nil }
 
 // select-all は、画面をスクロールせず（表示領域の最初の行を変えず）、ジャンプリストに記録しない。
 // その後のページ単位のスクロールは、カーソルを動かす他の操作と同じく head をカーソルに合わせる。

@@ -48,7 +48,7 @@ type command struct {
 	run func(c *execCtx, inv *invocation) error
 	// operation は、キーからも呼べる操作を呼ぶだけのコマンドの、操作の ID である。run の代わりに書き、exec が操作を呼ぶ。
 	// Ex コマンドから操作を指す書き方は、これだけである。internal/command は、ここに書いた ID（OperationIDs）が呼べる操作かを、表を作るときに確かめる。
-	// 書けるのは、本文もカーソルも変えず、失敗しない操作だけである（理由は ActionOperation）。
+	// 書けるのは、対象を取らない操作だけである。本文を変える操作を指す行では、modify も真にする。
 	operation string
 }
 
@@ -517,28 +517,12 @@ func noArg(inv *invocation) error {
 }
 
 // checkModified は、"!" が無く、未保存の変更があれば E37 を返す。
-// 同じ Execute の中で、編集中のファイルへの書き出し（File が空の ActionWrite）を先に返していて、
-// その後にバッファを変えていなければ、未保存の変更は無いものとする（:w|q）。
-// 書き出しが失敗したら呼び出し側は残りの動作を捨てる約束（Result.Actions）なので、終了してしまうことは無い。
+// 同じ行の書き出しの間に編集されたバッファ（Line.EditedMeanwhile）では、E37 にせずに、断るのを呼び出し側に任せる。
 func (c *execCtx) checkModified(inv *invocation) error {
-	if !inv.bang && c.b.Modified() && !c.writePending() {
+	if !inv.bang && c.b.Modified() && !c.line.EditedMeanwhile(c.b) {
 		return errAt(inv.namePos, codeNoWrite, "最後の変更が保存されていません（! を付けると変更を捨てます）")
 	}
 	return nil
-}
-
-// writePending は、編集中のファイルへの書き出しを、現在の版のまま返しているかを返す。
-func (c *execCtx) writePending() bool {
-	return c.wroteVersion != nil && *c.wroteVersion == c.b.Version()
-}
-
-// addWrite は、ActionWrite を加える。編集中のファイルへの書き出しなら、その時点の版を覚える。
-func (c *execCtx) addWrite(file string, force bool) {
-	c.actions = append(c.actions, Action{Kind: ActionWrite, File: file, Force: force})
-	if file == "" {
-		v := c.b.Version()
-		c.wroteVersion = &v
-	}
 }
 
 // req: FR-08
@@ -550,7 +534,7 @@ func runWrite(c *execCtx, inv *invocation) error {
 	if err != nil {
 		return err
 	}
-	c.addWrite(file, inv.bang)
+	c.actions = append(c.actions, Action{Kind: ActionWrite, File: file, Force: inv.bang})
 	return nil
 }
 
@@ -567,8 +551,7 @@ func runSaveWithoutFormat(c *execCtx, inv *invocation) error {
 	if err := noArg(inv); err != nil {
 		return err
 	}
-	c.addWrite("", inv.bang)
-	c.actions[len(c.actions)-1].SkipHooks = true
+	c.actions = append(c.actions, Action{Kind: ActionWrite, Force: inv.bang, SkipHooks: true})
 	return nil
 }
 
@@ -581,8 +564,7 @@ func runWriteQuit(c *execCtx, inv *invocation) error {
 	if err != nil {
 		return err
 	}
-	c.addWrite(file, inv.bang)
-	c.actions = append(c.actions, Action{Kind: ActionQuit, Force: inv.bang})
+	c.actions = append(c.actions, Action{Kind: ActionWrite, File: file, Force: inv.bang}, Action{Kind: ActionQuit, Force: inv.bang})
 	return nil
 }
 
@@ -597,8 +579,8 @@ func runXit(c *execCtx, inv *invocation) error {
 	if err != nil {
 		return err
 	}
-	if (c.b.Modified() && !c.writePending()) || file != "" {
-		c.addWrite(file, inv.bang)
+	if c.b.Modified() || file != "" {
+		c.actions = append(c.actions, Action{Kind: ActionWrite, File: file, Force: inv.bang})
 	}
 	c.actions = append(c.actions, Action{Kind: ActionQuit, Force: inv.bang})
 	return nil

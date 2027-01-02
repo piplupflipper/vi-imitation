@@ -141,28 +141,14 @@ func (s *State) ExecuteCommandLine(line string) Result {
 	return s.take()
 }
 
-// runCommandLine は、Ex コマンドを実行し、結果をカーソルとレジスターと Result に反映する。
-func (s *State) runCommandLine(line string) {
-	if strings.TrimLeft(line, ": \t") == "" {
-		return
-	}
-	// コマンドラインの編集と、後に置いた拡張機能のコマンドの編集（:s/a/X/|dup.line）を、アンドゥの 1 単位にまとめる
-	// （Vim 9.1 で :s/a/X/|Dup y の後の u 1 回で両方が戻るのと同じ）。
-	// 期限 0 で保留した拡張機能のコマンドの結果は、届いたときに別の単位で適用する。
-	s.buf.BeginUndoGroup()
-	defer s.buf.EndUndoGroup()
-	res, err := ex.Execute(s.buf, &s.Ex, s.cursor.Line, line)
-	s.applyExResult(res, err)
-}
-
-// applyExResult は、Ex コマンドの結果を、カーソルとレジスターと Result に反映する。
+// applyExResult は、行 l の Ex コマンドの結果を、カーソルとレジスターと Result に反映する。
 // 確認が要る結果（Result.Confirm）は、Result.Confirm へ渡す。
 //
 // カーソルを移す行が閉じた範囲の隠した行なら、残る行へ移し、範囲は開かない（:5、:/pat/、閉じた範囲の中を置き換えた :s など。
 // Neovim 0.12.5 も開かない）。
 //
 // req: FR-468
-func (s *State) applyExResult(res ex.Result, err error) {
+func (s *State) applyExResult(l *ExLine, res ex.Result, err error) {
 	defer s.settleFold(false)
 	if res.Confirm != nil {
 		s.res.Confirm = res.Confirm
@@ -188,27 +174,11 @@ func (s *State) applyExResult(res ex.Result, err error) {
 			s.fail(ErrShellPending)
 		}
 	}
-	var extCmds []ex.Action
-	for _, a := range res.Actions {
-		if a.Kind == ex.ActionExtCommand {
-			extCmds = append(extCmds, a)
-			continue
-		}
-		if a.Kind == ex.ActionOperation {
-			// 操作が Result.Actions に積む動作を、前後の Ex コマンドの動作と打った順に並べるため（:w|suspend）、ここで実行する。
-			if opErr := s.exOperation(a.Operation); opErr != nil {
-				s.fail(opErr)
-			}
-			continue
-		}
-		s.res.Actions = append(s.res.Actions, a)
-	}
 	// 1 回の Ex コマンドの行の中の削除（:g/pat/d、:d|d）は、履歴の 1 件として扱う（基本設計 4.5）。
 	// 最初に積んだ後の削除は、積む代わりに履歴の先頭を置き換える（Vim の無名のレジスターが最後に消した行を持つのと同じ）。
-	pushed := false
 	for _, d := range res.Deletions {
-		if s.writeRegister(d.Register, Register{Text: strings.Join(d.Lines, "\n"), Linewise: true}, true, pushed) {
-			pushed = true
+		if s.writeRegister(d.Register, Register{Text: strings.Join(d.Lines, "\n"), Linewise: true}, true, l.pushed) {
+			l.pushed = true
 		}
 	}
 	// インサートモードで実行するのは、設定の keymap に書いた Ex コマンドだけである（keymapCommand。FR-154）。
@@ -225,23 +195,33 @@ func (s *State) applyExResult(res ex.Result, err error) {
 	}
 	if err != nil {
 		s.fail(err)
-	} else if s.playDepth > 0 && len(s.res.Actions) > 0 && s.Navigator != nil {
-		// マクロの再生の途中なら、動作（溜めた前の行のものを含む）をその場で行う（#172）。
-		// 呼び出し側へ返して Feed の後に行うと、:e や :bn の後のキーが元のバッファで動く。
-		// 別のバッファへ移ったら ErrBufferSwitched で止まり、再生の残りは移った先のバッファで続く（playKeys）。
-		// 誤りで止まった行（:w|foo）の動作は、再生も止まるので、これまでどおり呼び出し側が Feed の後に行う。
-		acts := s.res.Actions
-		s.res.Actions = nil
-		if err := s.Navigator.RunActions(acts); err != nil {
-			s.fail(err)
+		return
+	}
+	for _, a := range res.Actions {
+		switch a.Kind {
+		case ex.ActionExtCommand:
+			// 拡張機能のコマンドは、呼び出し側へ返さずにここで問い合わせる。
+			// キーから呼んだ拡張機能の操作と同じく、期限の扱い（FR-17、FR-18）と再生中の待ち（FR-19）を通すためである。
+			s.runExtCommand(a)
+		case ex.ActionOperation:
+			if err := s.exOperation(a.Operation); err != nil {
+				s.fail(err)
+			}
+		case ex.ActionWrite, ex.ActionQuit, ex.ActionEdit, ex.ActionCheckTime, ex.ActionBuffer, ex.ActionJump, ex.ActionJumpList,
+			ex.ActionWriteAll, ex.ActionQuitAll, ex.ActionBufferDelete, ex.ActionRegisterList, ex.ActionTabMove, ex.ActionDiff,
+			ex.ActionPopup, ex.ActionTabNew, ex.ActionTabSend, ex.ActionTabSplit, ex.ActionSuspend:
+			s.res.Actions = append(s.res.Actions, a)
 		}
 	}
-	// 拡張機能のコマンド（ex.ActionExtCommand）は、呼び出し側へ返さずにここで問い合わせる。
-	// キーから呼んだ拡張機能の操作と同じく、期限の扱い（FR-17、FR-18）と再生中の待ち（FR-19）を通すためである。
-	// 引数が行末までを取るので、コマンドラインの最後のコマンドである。
-	// :w などの動作（Result.Actions）の後には置けない（ex が E319 にする）ので、動作との順序は問題にならない。
-	for _, a := range extCmds {
-		s.runExtCommand(a)
+	if s.res.Err == nil && s.playDepth > 0 && len(s.res.Actions) > 0 && s.Navigator != nil {
+		// マクロの再生の途中なら、動作（溜めた前の行のものを含む）をその場で行う（#172）。
+		// 呼び出し側へ返して Feed の後に行うと、:e や :bn の後のキーが元のバッファで動く。
+		// 別のバッファへ移ったら ErrBufferSwitched で止まり、行の残りと再生の残りは移った先のバッファで続く（runLine と playKeys）。
+		acts := s.res.Actions
+		s.res.Actions = nil
+		if err := s.Navigator.RunActions(acts, l); err != nil {
+			s.fail(err)
+		}
 	}
 }
 
@@ -280,7 +260,7 @@ func (s *State) FinishShell(req *ex.ShellRequest, out []byte, status int, err er
 	}
 	res, err := req.Finish(s.buf, &s.Ex, s.cursor.Line, out, status)
 	s.buf.EndUndoGroup()
-	s.applyExResult(res, err)
+	s.applyExResult(newExLine(""), res, err) // 外部のコマンドは行の最後のコマンドなので、続きは無い
 	if tip := s.buf.UndoTip(); w != nil && s.res.Err == nil && tip > start {
 		s.shellJoin = &undoJoin{tip: tip, start: start}
 	}
@@ -304,16 +284,14 @@ type shellSuspend struct {
 
 // Confirm は、Result.Confirm で求められた確認への利用者の答えを受け取り、yes なら Ex コマンドの続きを実行する。
 // no なら何もせずに空の Result を返す。
-// 確認を求めた Feed などの後、バッファと State を変えずに呼ぶ（ex.Confirm.Resume の前提）。
-// 続きがまた確認を求めたら、Result.Confirm に入る。
+// 確認を求めた Feed などの後、バッファと State を変えずに呼ぶ（ex.Confirm.Accept の前提）。
+// 続きがまた確認を求めたら、Result.Confirm に入る。続きの編集は、確認を求める前の編集とは別のアンドゥの単位になる。
 //
 // req: FR-08
 func (s *State) Confirm(cf *ex.Confirm, yes bool) Result {
 	s.begin(nil)
-	if cf == nil || !yes {
-		return s.take()
+	if cf != nil && yes {
+		s.runLine(&ExLine{Line: cf.Accept()})
 	}
-	res, err := cf.Resume(s.buf, &s.Ex)
-	s.applyExResult(res, err)
 	return s.take()
 }

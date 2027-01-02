@@ -161,7 +161,7 @@ func TestOptionCommands(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := &fakeOptions{vals: maps.Clone(tt.init)}
 			st := &State{Options: opts}
-			res, err := Execute(buffer.New("a\nb\n"), st, 0, tt.cmdline)
+			res, err := execute(buffer.New("a\nb\n"), st, 0, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -224,7 +224,7 @@ func TestLineNumberOptions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := &fakeOptions{vals: maps.Clone(tt.init)}
 			st := &State{Options: opts}
-			res, err := Execute(buffer.New("a\nb\n"), st, 0, tt.cmdline)
+			res, err := execute(buffer.New("a\nb\n"), st, 0, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -281,7 +281,7 @@ func TestCommentStringOption(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := &fakeOptions{}
 			st := &State{Options: opts}
-			res, err := Execute(buffer.New("a\nb\n"), st, 0, tt.cmdline)
+			res, err := execute(buffer.New("a\nb\n"), st, 0, tt.cmdline)
 			if code := errCode(t, err); code != tt.wantCode {
 				t.Fatalf("code = %q, want %q (err = %v)", code, tt.wantCode, err)
 			}
@@ -303,7 +303,7 @@ func TestCommentStringOption(t *testing.T) {
 // req: FR-132
 func TestOptionCommandsWithoutOptions(t *testing.T) {
 	for _, cmdline := range []string{"option.set filetype go", "option.get filetype", "set filetype=go", "set filetype?"} {
-		if _, err := Execute(buffer.New("a\n"), nil, 0, cmdline); errCode(t, err) != "E319" {
+		if _, err := execute(buffer.New("a\n"), nil, 0, cmdline); errCode(t, err) != "E319" {
 			t.Errorf("%s: err = %v, want E319", cmdline, err)
 		}
 	}
@@ -318,7 +318,7 @@ func TestOptionCommandsOverExtCommands(t *testing.T) {
 		ExtCommand: func(id string) (string, bool) { return "x", id == "set" || id == "se" || id == "option.set" },
 	}
 	for _, cmdline := range []string{"set filetype=go", "se filetype=go", "option.set filetype go"} {
-		res, err := Execute(buffer.New("a\n"), st, 0, cmdline)
+		res, err := execute(buffer.New("a\n"), st, 0, cmdline)
 		if err != nil || len(res.Actions) != 0 {
 			t.Errorf("%s: actions = %+v, err = %v", cmdline, res.Actions, err)
 		}
@@ -339,22 +339,22 @@ func TestRenameAlias(t *testing.T) {
 		}
 	}
 	b := buffer.New("a\nb\nc\n")
-	if _, err := Execute(b, &State{Aliases: al}, 0, "2xd|xdel"); err != nil {
+	if _, err := execute(b, &State{Aliases: al}, 0, "2xd|xdel"); err != nil {
 		t.Fatal(err)
 	}
 	// :2xd が 2 行目を消してカーソルを 3 行目だった行へ移し、:xdel がその行を消す。
 	if got := b.Text(); got != "a" {
 		t.Errorf("text = %q, want %q", got, "a")
 	}
-	if _, err := Execute(b, &State{Aliases: al}, 0, "xd!"); errCode(t, err) != "E477" {
+	if _, err := execute(b, &State{Aliases: al}, 0, "xd!"); errCode(t, err) != "E477" {
 		t.Errorf(":xd!: err = %v, want E477", err)
 	}
-	res, err := Execute(b, &State{Options: &fakeOptions{}, Aliases: al}, 0, "xget filetype")
+	res, err := execute(b, &State{Options: &fakeOptions{}, Aliases: al}, 0, "xget filetype")
 	if err != nil || res.Notice.Text != "filetype=" {
 		t.Errorf(":xget: notice = %q, err = %v", res.Notice.Text, err)
 	}
 	// 表を渡さなければ、本体の行だけを引く。
-	if _, err := Execute(b, nil, 0, "xd"); errCode(t, err) != "E492" {
+	if _, err := execute(b, nil, 0, "xd"); errCode(t, err) != "E492" {
 		t.Errorf(":xd（表なし）: err = %v, want E492", err)
 	}
 }
@@ -390,12 +390,12 @@ func TestAddrKindDottedName(t *testing.T) {
 	commands = append(slices.Clone(commands), command{name: "window.quit", min: len("window.quit"), bang: true, rng: rangeWindow, run: runQuit})
 	t.Cleanup(func() { commands = prev })
 	for _, cmdline := range []string{"$quit", "$window.quit", "1window.quit!"} {
-		res, err := Execute(buffer.New("a\nb\nc\n"), nil, 0, cmdline)
+		res, err := execute(buffer.New("a\nb\nc\n"), nil, 0, cmdline)
 		if err != nil || len(res.Actions) != 1 || res.Actions[0].Kind != ActionQuit {
 			t.Errorf("%s: actions = %+v, err = %v", cmdline, res.Actions, err)
 		}
 	}
-	if _, err := Execute(buffer.New("a\nb\nc\n"), nil, 0, "2window.quit"); errCode(t, err) != "E16" {
+	if _, err := execute(buffer.New("a\nb\nc\n"), nil, 0, "2window.quit"); errCode(t, err) != "E16" {
 		t.Errorf(":2window.quit: err = %v, want E16", err)
 	}
 }
