@@ -197,6 +197,7 @@ func (e *Editor) sendBlocked(from *clientView, tabs []*bufferState) error {
 // 見比べの組（diffSession）の相手のタブが to のタブなら、同じ client の 2 つのタブは同時に画面に出ないので、送る前に見比べを終える。
 // 相手が to 以外の client のタブなら、見比べを続ける。
 // from のポップアップが送ったタブの上に開いたもの（ホバーなど）なら閉じる。
+// from がマクロを記録している途中なら、記録は from の残るタブで続き、送ったタブのキーは入らない（clientView.own）。
 //
 // req: FR-408, FR-409
 func (e *Editor) transferTabs(from *clientView, tabs []*bufferState, to *clientView) {
@@ -206,9 +207,7 @@ func (e *Editor) transferTabs(from *clientView, tabs []*bufferState, to *clientV
 		for _, bs := range tabs {
 			at++
 			to.tabs = slices.Insert(to.tabs, at, bs)
-			bs.owner = to
-			// ページ単位のスクロール（command.State.Viewport）を、to の描画の部品につなぎ直す（addTab と同じ）。
-			bs.state.Viewport = viewport{r: e.renderer}
+			to.own(bs)
 		}
 	})
 }

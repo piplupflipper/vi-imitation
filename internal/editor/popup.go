@@ -36,7 +36,7 @@ import (
 //
 // フォーカスを入れたポップアップ（floatState.focused）では、キーをポップアップのバッファの State へ渡す。
 // Editor.cur をポップアップのバッファにし、タブの行とバッファの表示領域には、開いたときのタブ（floatState.base）を出す（Editor.tab）。
-// 記録している途中のマクロは、:b でバッファを移るときと同じく State.TakeOver で引き継ぐ。
+// 記録している途中のマクロは client が持つ（clientView.recorder）ので、:b でバッファを移るときと同じく、フォーカスを移しても続く。
 // 中央のポップアップは、開いたときからフォーカスを入れ、閉じるまで外さない（FR-68）。カーソルの近くのポップアップには、<C-w>w で入れる。
 // フォーカスのあるポップアップは、ノーマルモードの <Esc>（キーの列の途中でないとき）で閉じる。q は閉じるキーにしない（#177 の裁定）。
 // 一覧と木の <CR> は項目を選び、入力の行の <CR> は中身を選んだものとして知らせる。
@@ -115,15 +115,8 @@ func (e *Editor) popupOpenedBy(extID string, bs *bufferState) bool {
 	return f != nil && f.focused && f.ext == extID && f.base == bs && e.cur == f.bs
 }
 
-// switchFocus は、キーを受けるバッファを to にする。記録している途中のマクロを、:b でバッファを移るときと同じく引き継ぐ。
-// タブの行とスクロールの位置は変えない。
-func (e *Editor) switchFocus(to *bufferState) {
-	if e.cur == to {
-		return
-	}
-	to.state.TakeOver(e.cur.state)
-	e.cur = to
-}
+// switchFocus は、キーを受けるバッファを to にする。タブの行とスクロールの位置は変えない。
+func (e *Editor) switchFocus(to *bufferState) { e.cur = to }
 
 // focusFloat は、読み込んでいる client のポップアップへフォーカスを入れる（FR-68）。
 // 以後のキーはポップアップのバッファの State へ入るので、通常のノーマルモードとインサートモードのキーが効く（FR-71）。

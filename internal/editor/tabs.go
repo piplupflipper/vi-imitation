@@ -19,15 +19,24 @@ import (
 // 隠れたバッファは持たない（FR-64）。タブを閉じるとバッファも閉じる。タブを移るときは、未保存の変更があっても E37 で断らない。
 
 // addTab は、どのタブでもないバッファ bs を、読み込んでいる client のタブにする。カーソルのあるタブの右に置く。
-// bs の State のページ単位のスクロール（command.State.Viewport）を、この client の描画の部品につなぎ直す。
 func (e *Editor) addTab(bs *bufferState) {
 	c := e.view
 	i := slices.Index(c.tabs, e.tab())
 	c.tabs = slices.Insert(c.tabs, i+1, bs)
-	bs.owner = c
+	c.own(bs)
 	// 画面に出さないバッファを利用者がタブにしたら、保存の後に閉じる扱いを外す（FR-109。基本設計 4.4）。
 	bs.offscreen = false
-	bs.state.Viewport = viewport{r: e.renderer}
+}
+
+// own は、c をバッファ bs の持ち主にし、bs の State のうち client に依存するものを c のものにする。タブの並び（tabs）は変えない。
+// バッファが client のタブになるときと、タブが別の client へ移るときに、そのバッファでキーを受ける前に必ず呼ぶ。
+//
+//   - ページ単位のスクロール（command.State.Viewport）は、c の描画の部品につなぐ
+//   - 受けたキーは、c が記録している途中のマクロ（recorder）に入れる。別の client から移ったバッファのキーは、元の client の記録に入らない
+func (c *clientView) own(bs *bufferState) {
+	bs.owner = c
+	bs.state.Viewport = viewport{r: c.v.renderer}
+	bs.state.AttachRecorder(c.recorder)
 }
 
 // newTab は、名前の無い空のバッファを作り、カーソルのあるタブの右に新しいタブとして開いて、そのタブへ移る（:tab.new。FR-151）。

@@ -353,7 +353,7 @@ func (e *Editor) feedInput(in keyInput) {
 // paneInput は、ペインの部品 p の client で受けたキーか貼り付け in を処理する（基本設計 1.2）。
 // 処理する間だけ、p を元の client のフォーカスのあるポップアップにし（元の client のポップアップは退避する）、キーをペインのバッファへ渡す。
 // このため、ポップアップと同じく、一覧と木の <CR> で選び、popupKeys のキーが効き、:q でペインを閉じる。<Esc> では閉じない（floatKey）。
-// マクロの記録は、元の client のタブとの間で :b と同じく引き継ぐ（switchFocus）。
+// 記録している途中のマクロは、元の client のものを使う（clientView.recorder）ので、ペインで打ったキーも、元の client のタブで打ったキーと同じ記録に入る。
 // 処理し終えたら、元のタブ（とフォーカスのあったポップアップ）へ戻す（leavePane）。
 //
 // req: FR-115
@@ -961,6 +961,11 @@ func (e *Editor) paneComponentFrame(p *floatState) *ui.Frame {
 			choice = e.uiChoice()
 		}
 	}
+	var recording rune
+	if bs == e.cur {
+		// 記録は client に 1 つなので、ペインのキーを処理している間だけ出す。ほかの間は、元の client の画面に出る。
+		recording = st.Recording()
+	}
 	return &ui.Frame{
 		Input:            input,
 		Choice:           choice,
@@ -973,7 +978,7 @@ func (e *Editor) paneComponentFrame(p *floatState) *ui.Frame {
 		CommandLineType:  st.CommandLineType(),
 		Completion:       e.here().wildMenuFrame(bs),
 		CommandLinePopup: e.cmdlinePopup(),
-		Recording:        st.Recording(),
+		Recording:        recording,
 		OperatorPending:  st.Mode() == command.ModeNormal && st.Pending(),
 		Float:            fl,
 	}

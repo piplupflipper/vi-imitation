@@ -146,7 +146,6 @@ func TestKeymapCommandSwitchMode(t *testing.T) {
 	next.Attach(old.Shared)
 	feedKeys(old, "3ifoo")
 	carry := old.SuspendMode()
-	next.TakeOver(old)
 	next.ResumeMode(carry)
 	if old.Mode() != ModeNormal || next.Mode() != ModeInsert {
 		t.Fatalf("mode: old %v, next %v", old.Mode(), next.Mode())
