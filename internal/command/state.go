@@ -1,9 +1,13 @@
 // Package command は、編集コマンドの値（internal/input の Command）を実行し、レジスター、ドットリピート、マクロの記録を受け持つ
 // （基本設計 2 章、3 章）。
 //
-// 編集の状態（バッファ、カーソル、望みの列、モード、レジスター、ドットリピートとマクロの記録、直前の f の検索、Ex の状態）は
-// State にまとめる。このうち、レジスターと、コマンドラインと検索の入力の履歴は Shared に置き、全ての State が同じ Shared を指す。
-// State と Shared はイベントループの goroutine 1 つだけが触る前提で、排他制御をしない（基本設計 2.1）。
+// 編集の状態（バッファ、カーソル、望みの列、モード、Ex の状態など）は State にまとめる。次の 2 つは State の外に置き、State が指す。
+//
+//   - Shared: レジスター（記録を終えたマクロを含む）、コマンドラインと検索の入力の履歴、ドットリピートの対象、直前の f の検索など。
+//     全ての State が同じものを指す
+//   - Recorder: 記録している途中のマクロ。キーを打つ画面（server では編集の client）ごとに 1 つで、その画面の State が同じものを指す
+//
+// State、Shared、Recorder はイベントループの goroutine 1 つだけが触る前提で、排他制御をしない（基本設計 2.1）。
 // 端末にも拡張機能のプロセスにも依存しない。拡張機能への問い合わせは Extensions を通して呼び出し側が差し込む。
 //
 // # 使い方
@@ -212,10 +216,15 @@ type State struct {
 	want   int
 	mode   Mode
 
-	conceal     concealState
-	mouse       mouseState
-	macroRecord macroRecordState
-	search      searchState
+	conceal concealState
+	mouse   mouseState
+	search  searchState
+
+	// rec は、受けたキーを記録するマクロである（recorder.go）。nil にならない。
+	rec *Recorder
+	// feedRecorded は、Feed が次に feed へ渡すキーをマクロに記録したことを表す。hookRecorded は、KeyHook を呼んでいるキーを
+	// 記録したことを表す（SubstituteKey が記録を置き換えるかを決める）。どちらも、この State が処理中のキーの印なので、rec に置かない。
+	feedRecorded, hookRecorded bool
 
 	// scrollAmount は、回数を付けた <C-d> と <C-u> が決めた、送る行数（Vim の 'scroll'）である。0 なら決めていない。
 	// scrollAmountRows は、決めたときの表示領域の行数で、表示領域の行数が変わったら決めていないとして扱う（halfAmount）。
@@ -302,9 +311,10 @@ type KeyParser interface {
 // p は、キーを解釈する口である（ふつうは input.NewParser に、拡張機能の操作を足したキーマップを渡したもの）。
 // マクロの再生も p を通すので、p は State 専用のものを渡す。
 // ops は、操作の実装と性質を引く表である。p のキーマップを作った宣言（Operations.Table）と同じ表を渡す。
-// エディタ全体に 1 つの値（Shared）は、空の専用のものを持つ。ほかの State と同じものにするには、Attach を呼ぶ。
+// エディタ全体に 1 つの値（Shared）と、記録している途中のマクロ（Recorder）は、空の専用のものを持つ。
+// ほかの State と同じものにするには、Attach と AttachRecorder を呼ぶ。
 func New(b *buffer.Buffer, p KeyParser, ops *Operations) *State {
-	s := &State{buf: b, parser: p, ops: ops}
+	s := &State{buf: b, parser: p, ops: ops, rec: &Recorder{}}
 	s.Attach(&Shared{})
 	s.Ex.Mark = s.mark
 	s.Ex.ClosedFold = s.closedFoldInEx
@@ -397,9 +407,6 @@ func (s *State) Mode() Mode { return s.mode }
 // LastFind は、; と , が繰り返す直前の f、F、t、T の検索を返す。
 func (s *State) LastFind() target.Find { return s.lastFind }
 
-// Recording は、マクロを記録しているレジスターを返す。記録していなければ 0 を返す。
-func (s *State) Recording() rune { return s.macroRecord.recording }
-
 // Pending は、ノーマルモードかビジュアルモードで、キーの列の解釈が途中であるかを返す。
 func (s *State) Pending() bool { return s.parser.Pending() }
 
@@ -412,7 +419,7 @@ func (s *State) AwaitsCommand() (ok, counting bool) { return s.parser.AwaitsComm
 // timeout は、next の後のキーを待たないことを表す。true なら、呼び出し側は、next を渡す前に Flush で確定させる。
 // 確定した操作はモードやカーソルのあるバッファを変えうるので、next の割り当ては、確定させた後に引く。
 func (s *State) Settles(next []editcmd.Key, timeout bool) bool {
-	return s.parser.Settles(next, timeout)
+	return s.keyParser().Settles(next, timeout)
 }
 
 // DropPending は、解釈の途中の入力（回数、レジスター、待っているキーの列）を、実行せずに捨てる。モードと選択は変えない。
@@ -437,12 +444,12 @@ func (s *State) settle(next ...editcmd.Key) {
 	var rest []editcmd.Key
 	if s.mode == ModeNormal || s.mode.visual() {
 		var rs []editcmd.Result
-		rs, rest = s.parser.Resolve()
+		rs, rest = s.keyParser().Resolve()
 		s.runResults(rs)
 	}
 	for _, k := range slices.Concat(rest, next) {
 		if errors.Is(s.res.Err, ErrQueryPending) {
-			s.parser.Feed(k)
+			s.keyParser().Feed(k)
 			continue
 		}
 		s.dispatch(k)
@@ -478,9 +485,8 @@ func (s *State) take() Result {
 func (s *State) Feed(k editcmd.Key) Result {
 	s.begin(nil)
 	s.shellJoin = nil
-	if s.macroRecord.recording != 0 {
-		s.macroRecord.recorded = append(s.macroRecord.recorded, k)
-		s.macroRecord.feedRecorded = true
+	if s.rec.record(k) {
+		s.feedRecorded = true
 	}
 	s.feed(k)
 	return s.take()
@@ -494,9 +500,9 @@ func (s *State) Feed(k editcmd.Key) Result {
 // 拡張機能の答えで決まる入力（書き足すテキストと入力の行の組の補完で入れた候補。internal/editor）を、答えでなく入れた文字列として
 // 記録し、再生とドットリピートが答えの届く時機に依らずに同じ文字列を入れるために使う（#427）。
 func (s *State) SubstituteKey(record, keys []editcmd.Key) {
-	if s.macroRecord.hookRecorded && len(s.macroRecord.recorded) > 0 {
-		s.macroRecord.recorded = append(s.macroRecord.recorded[:len(s.macroRecord.recorded)-1], record...)
-		s.macroRecord.hookRecorded = false
+	if s.hookRecorded {
+		s.rec.replaceLast(record)
+		s.hookRecorded = false
 	}
 	for _, k := range keys {
 		s.dispatch(k)
@@ -553,16 +559,16 @@ func (s *State) feed(k editcmd.Key) {
 func (s *State) feedKey(k editcmd.Key) {
 	s.keysFed++
 	s.viewMoved = false
-	recorded := s.macroRecord.feedRecorded
-	s.macroRecord.feedRecorded = false
+	recorded := s.feedRecorded
+	s.feedRecorded = false
 	if s.mouse.bar != nil && !k.IsMouse() {
 		// スクロールバーのつまみのドラッグの途中でマウスでないキーを受けたら、ドラッグを終える（FR-210。mouse.go の mouseBarMove）。
 		s.mouse.bar = nil
 	}
 	if h := s.KeyHook; h != nil && (s.mode == ModeInsert || (s.mode == ModeNormal && (!s.parser.Pending() || s.hasPendingRegister()))) {
-		s.macroRecord.hookRecorded = recorded
+		s.hookRecorded = recorded
 		done, held, err := h(k, s.mode == ModeInsert)
-		s.macroRecord.hookRecorded = false
+		s.hookRecorded = false
 		if done {
 			if err != nil {
 				s.fail(err)
@@ -623,12 +629,12 @@ func (s *State) dispatch(k editcmd.Key) {
 		}
 	case ModeNormal:
 	}
-	if s.parser.Settles([]editcmd.Key{k}, false) {
+	if s.Settles([]editcmd.Key{k}, false) {
 		// 待っている操作（i と、より長い登録 iab の i）が、k では長い方に進めない。操作を実行してから、残りのキーと k を解釈する。
 		s.settle(k)
 		return
 	}
-	s.runResults(s.parser.Feed(k))
+	s.runResults(s.keyParser().Feed(k))
 }
 
 // runResults は、Parser の結果を順に実行する。

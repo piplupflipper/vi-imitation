@@ -34,6 +34,7 @@ func (s *Shared) clone() *Shared {
 }
 
 // Attach は、この State が使う Shared を sh にする。State を作った後、キーを渡す前に呼ぶ。
+// 記録している途中のマクロは Shared に無い。キーを受ける画面ごとに、AttachRecorder で渡す。
 //
 // req: FR-05, FR-06, FR-58, FR-447
 func (s *State) Attach(sh *Shared) {

@@ -1226,11 +1226,14 @@ func (e *Editor) newBuffer(b *buffer.Buffer, path, fileType string) *bufferState
 }
 
 // initState は、bs.buf を編集する command.State を作り、exthost へ buffer/open で知らせる。
+// State のうち client に依存するもの（スクロールする描画の部品と、記録している途中のマクロ）は、読み込んでいる client のものにする。
+// 部品（ポップアップとペイン）のバッファは、部品を出す client を読み込んで作るので、このままでよい。タブのバッファは、clientView.own が替える。
 func (e *Editor) initState(bs *bufferState) {
 	b := bs.buf
 	bs.sent = b.Version()
 	bs.state = command.New(b, input.NewParser(e.keymap), commandOperations())
 	bs.state.Attach(e.shared)
+	bs.state.AttachRecorder(e.view.recorder)
 	bs.state.Viewport = viewport{r: e.renderer}
 	bs.state.ScreenLines = screenLines{e: e, bs: bs, st: bs.state}
 	bs.state.Columns = wrapColumns{sl: screenLines{e: e, bs: bs, st: bs.state}}
@@ -1275,7 +1278,7 @@ func (e *Editor) syncFinalNewline(bs *bufferState) {
 	}
 }
 
-// switchTo は、カーソルのあるバッファを bs にする。記録している途中のマクロは引き継ぐ（command.State.TakeOver）。
+// switchTo は、カーソルのあるバッファを bs にする。記録している途中のマクロは client が持つ（clientView.recorder）ので、移った先で続く。
 // 別のバッファへ移るときは、画面の位置を、bs に残したカーソルを中ほどに置く位置に決め直す（ui.Renderer.EnterBuffer。Vim 9.1 の enter_buffer）。
 // 移った後に呼び出し側がカーソルを動かせば（<C-o> の移り先、定義へ移動）、次の描画がその位置から画面に収める。
 //
@@ -1289,7 +1292,6 @@ func (e *Editor) syncFinalNewline(bs *bufferState) {
 func (e *Editor) switchTo(bs *bufferState) {
 	if e.cur != nil && e.cur != bs {
 		carry := e.cur.state.SuspendMode()
-		bs.state.TakeOver(e.cur.state)
 		if e.keyActions > 0 {
 			bs.state.ResumeMode(carry)
 		}
@@ -1382,7 +1384,7 @@ func reusable(bs *bufferState) bool {
 // replaceBuffer は、バッファ bs の内容を b に置き換える。番号は変えず、拡張機能へは同じ番号で buffer/close と buffer/open を送り直す。
 // アンドゥの履歴と、診断と印と色は消す。バージョン番号は、前の内容の番号の続きから数える。数え直すと、置き換える前の番号をもとに計算した
 // 編集（拡張機能の buffer/edit と応答、外部のコマンドの出力）が、番号の比較を通って、置き換えた後の内容に入る（#1157）。
-// 記録している途中のマクロ（command.State.TakeOver）とカーソルの位置は引き継ぐ。bs.path とファイルの種類（setFileType）は、呼ぶ前に新しい値にしておく。
+// カーソルの位置は引き継ぐ。記録している途中のマクロは client が持つので、作り直した State で続く。bs.path とファイルの種類（setFileType）は、呼ぶ前に新しい値にしておく。
 func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	if err := e.host.CloseBuffer(bs.id); err != nil {
 		e.log.Error("buffer/close を送れない", "err", err)
@@ -1398,10 +1400,10 @@ func (e *Editor) replaceBuffer(bs *bufferState, b *buffer.Buffer) {
 	}
 	bs.toldTooLarge = false
 	e.initState(bs)
-	bs.state.TakeOver(old)
 	bs.state.SetCursor(old.Cursor())
 	if bs.owner != nil {
-		bs.state.Viewport = viewport{r: e.viewOf(bs.owner).renderer}
+		// 別の client のタブを置き換えることもある（拡張機能の buffer/update）。
+		bs.owner.own(bs)
 	}
 }
 

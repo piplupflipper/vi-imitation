@@ -153,6 +153,7 @@ func TestHeldReplayStaysOutOfOtherFile(t *testing.T) {
 				}
 				h.waitShell()
 				h.waitReplayStopped(t)
+				h.waitShell() // 拡張機能の応答の後に始まる、マクロの外部のコマンドも終わってから打つ
 				b.keys(tt.after)
 				h.settle()
 				h.waitShell()

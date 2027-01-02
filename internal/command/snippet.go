@@ -113,7 +113,7 @@ func (s *State) SubstituteSnippet(ed SnippetEdit, after ...editcmd.Key) {
 // req: FR-494
 func (s *State) InsertSnippet(ed SnippetEdit) Result {
 	if s.mode == ModeInsert {
-		s.record(SnippetKeys(ed)...)
+		s.rec.record(SnippetKeys(ed)...)
 	}
 	return s.InsertSnippetUnrecorded(ed)
 }

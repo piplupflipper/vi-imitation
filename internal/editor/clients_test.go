@@ -140,7 +140,7 @@ func TestClientsShareDotDuringVisualChange(t *testing.T) {
 	}
 }
 
-// マクロの記録の途中に他の client で打ったキーは、記録しない（基本設計 10 章の仮の扱い）。
+// マクロの記録の途中に他の client で打ったキーは、記録しない（基本設計 4.4「バッファの切り替えとジャンプリスト」）。
 // 記録しているのは記録を始めた client だけで、ステータス行の recording もその client にだけ出す。
 //
 // req: FR-05, FR-58

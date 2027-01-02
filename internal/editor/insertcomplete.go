@@ -737,7 +737,10 @@ func (e session) finishResolveWait(w *resolveWait, timedOut bool) {
 	bs := w.bs
 	switch {
 	case e.icomp != w.ic || e.keyView() != bs || bs.state.Mode() != command.ModeInsert:
-		bs.state.DropRecordedTail(w.plan.record)
+		if e.keyView() == bs {
+			// 別のバッファへ移っていれば、マクロの記録はそこで続いているので、確定のキーを置き換えた列を残す。
+			bs.state.DropRecordedTail(w.plan.record)
+		}
 		e.setCompletionNotice(noticeAborted, "")
 	default:
 		e.insertCandidate(bs, w.plan, entry, false, timedOut)

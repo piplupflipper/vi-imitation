@@ -10,60 +10,6 @@ import (
 // maxPlayDepth は、マクロの再生の入れ子の上限である。マクロが自分を呼ぶ（qa@aq）と、失敗するまで再帰するための歯止めである。
 const maxPlayDepth = 100
 
-// macroRecordState は、マクロの記録の状態である。
-type macroRecordState struct {
-	recording rune // マクロの記録先。0 なら記録していない
-	recorded  []editcmd.Key
-	// feedRecorded は、Feed が次に feed へ渡すキーをマクロに記録したことを表す。hookRecorded は、KeyHook を呼んでいるキーを
-	// 記録したことを表す（SubstituteKey が記録を置き換えるかを決める）。
-	feedRecorded, hookRecorded bool
-}
-
-// startRecording は、q{reg} である。以後 Feed に渡したキーを記録する（FR-05）。
-func (s *State) startRecording(name rune) error {
-	if s.macroRecord.recording != 0 {
-		return failf("already recording")
-	}
-	if !recordable(name) {
-		return failf("invalid register %q", name)
-	}
-	s.macroRecord.recording = name
-	s.macroRecord.recorded = nil
-	s.parser.SetRecording(true)
-	return nil
-}
-
-// recordable は、マクロの記録先にできる名前であるかを返す。
-func recordable(name rune) bool {
-	return name >= 'a' && name <= 'z' || name >= 'A' && name <= 'Z'
-}
-
-// stopRecording は、記録中の q である。記録したキーの列（止めた q を除く）をレジスターに入れる。
-// 大文字の名前は追記する。Vim と同じく、無名のレジスターは変えない。
-//
-// req: FR-05
-func (s *State) stopRecording() {
-	if s.macroRecord.recording == 0 {
-		return
-	}
-	keys := s.macroRecord.recorded
-	if n := len(keys); n > 0 {
-		keys = keys[:n-1]
-	}
-	// qaq のように何も記録しなかった場合も、Vim と同じく空のテキストを書き込む（レジスターを空にする用途）。
-	reg := Register{Text: rawText(keys), keys: append([]editcmd.Key{}, keys...), filled: true}
-	name := s.macroRecord.recording
-	if p := s.registers.slot(name); p != nil {
-		if name >= 'A' && name <= 'Z' {
-			reg = p.appendTo(reg)
-		}
-		*p = reg
-	}
-	s.macroRecord.recording = 0
-	s.macroRecord.recorded = nil
-	s.parser.SetRecording(false)
-}
-
 // play は、@{reg} と @@ である。レジスターのキーの列を、回数だけ 1 個ずつ Feed と同じ解釈に渡す（FR-05）。
 // 途中の操作が失敗したら、そこで再生を止める（Vim と同じ）。
 // 再生 1 回（回数の繰り返しを含む）の変更は、Vim の `:help undo-blocks` と同じくアンドゥの 1 単位にまとめる（FR-07）。

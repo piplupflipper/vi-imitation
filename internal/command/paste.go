@@ -52,12 +52,12 @@ func (s *State) Paste(text string) Result {
 	}
 	switch s.mode {
 	case ModeInsert:
-		s.record(pasteKeys(text, false)...)
+		s.rec.record(pasteKeys(text, false)...)
 		for _, r := range text {
 			s.insertRune(r)
 		}
 	case ModeCommandLine:
-		s.record(pasteKeys(text, true)...)
+		s.rec.record(pasteKeys(text, true)...)
 		// 貼り付けは利用者の入力なので、打ったキーと同じく、行を履歴に積む印を立て、次の <Up> は貼った後の行で絞り込む（FR-446、FR-447）。
 		s.noteHistoryKey(true)
 		for _, r := range text {
@@ -70,8 +70,8 @@ func (s *State) Paste(text string) Result {
 		if s.parser.Pending() {
 			// 打ちかけた列を取り消す。打ちかけたキーは Feed が記録済みなので、取り消しの <Esc> も記録し、
 			// 再生で後のキーに回数などが掛からないようにする（qa3 の後に貼って x を打つ記録は 3<Esc>x になる）。
-			s.record(editcmd.Esc)
-			s.runResults(s.parser.Feed(editcmd.Esc))
+			s.rec.record(editcmd.Esc)
+			s.runResults(s.keyParser().Feed(editcmd.Esc))
 			s.fail(failf("paste while a command is pending"))
 			return s.take()
 		}
@@ -112,13 +112,6 @@ func pasteable(text string) string {
 	return string(out)
 }
 
-// record は、マクロの記録中なら keys を記録する。
-func (s *State) record(keys ...editcmd.Key) {
-	if s.macroRecord.recording != 0 {
-		s.macroRecord.recorded = append(s.macroRecord.recorded, keys...)
-	}
-}
-
 // pasteKeys は、text を入れるキーの列を返す。cmdline が true なら、改行を確定（<CR>）ではなく文字 '\r' にする。
 func pasteKeys(text string, cmdline bool) []editcmd.Key {
 	keys := make([]editcmd.Key, 0, len(text))
@@ -144,18 +137,18 @@ func (s *State) pasteNormal(text string) {
 		start = editcmd.Rune('a')
 		s.cursor.Byte = nextChar(s.line(s.cursor.Line), s.cursor.Byte)
 	}
-	s.record(start)
-	s.record(pasteKeys(text, false)...)
-	s.record(editcmd.Esc)
+	s.rec.record(start)
+	s.rec.record(pasteKeys(text, false)...)
+	s.rec.record(editcmd.Esc)
 	s.buf.BeginUndoGroup()
 	s.pasteInsert(text)
 }
 
 // pasteVisual は、ビジュアルモードの貼り付けである（Paste の doc）。
 func (s *State) pasteVisual(text string) {
-	s.record(editcmd.Rune('"'), editcmd.Rune('_'), editcmd.Rune('c'))
-	s.record(pasteKeys(text, false)...)
-	s.record(editcmd.Esc)
+	s.rec.record(editcmd.Rune('"'), editcmd.Rune('_'), editcmd.Rune('c'))
+	s.rec.record(pasteKeys(text, false)...)
+	s.rec.record(editcmd.Esc)
 	// 消した後のカーソルが選択より上か左かを、選択の両端（anchor と head）と比べて判定する。
 	oldHead, oldAnchor := s.visual.head, s.visual.anchor
 	linewise := s.mode == ModeVisualLine

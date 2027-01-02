@@ -21,8 +21,7 @@ func (e *Editor) restoreTab(bs *bufferState, at int) {
 		return
 	}
 	c.tabs = slices.Insert(c.tabs, min(max(at, 0), len(c.tabs)), bs)
-	bs.owner = c
-	bs.state.Viewport = viewport{r: e.renderer}
+	c.own(bs)
 	bs.state.ShowCursorLine()
 }
 

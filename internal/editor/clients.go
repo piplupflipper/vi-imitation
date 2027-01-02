@@ -37,7 +37,7 @@ import (
 // server に 1 つで共有する（FR-58）。Editor.shared（command.Shared）が持ち、全てのバッファの command.State が同じものを指す（initState）。
 // 拡張機能の応答か外部のコマンドを待つために止めた操作と再生は、止めたときの値を自分で持つ。待つ間に別の client が打ったキーの値は、
 // 止めた操作に混ざらない。止めた操作が後から書く値も、待つ間に始めた操作の値を上書きしない（command パッケージの repeat.go）。
-// マクロの記録は共有しない。記録は、記録を始めた client のキーだけを記録する（基本設計 10 章の仮の扱い）。
+// 記録している途中のマクロは共有せず、client ごとに持つ（clientView.recorder）。記録は、記録を始めた client のキーだけを記録する。
 // 記録したレジスターは共有するので、client A で qa で記録したマクロを、client B で @a で再生できる。
 //
 // # 問いと外部のコマンド
@@ -169,6 +169,9 @@ type clientView struct {
 	v viewFields
 	// tabs は、この client のタブの並びである（FR-62）。各バッファの owner はこの client である。
 	tabs []*bufferState
+	// recorder は、この client が記録している途中のマクロである。この client のタブ（own）と、この client が出すポップアップとペインの
+	// 部品（initState）の State が、受けたキーをここに記録する。client が終わると、記録の途中の列は捨て、レジスターは変えない。
+	recorder *command.Recorder
 	// size は、端末から届いた最新の大きさ（[2]int）である。入力を読む goroutine が置き、イベントループが読む。
 	size atomic.Value
 	// focus は、この client の端末のフォーカスの状態である（focus.go。FR-415、FR-416）。入力を読む goroutine が置き、イベントループが読む。
@@ -291,7 +294,7 @@ func (e *Editor) newClientView(term Terminal, remap *remapper) *clientView {
 		// 設定の誤りは最初の client を作るときに知らせたので、ここでは捨てる。
 		remap, _ = newRemapper(e.cfg.Keymap, e.leader, e.keymap)
 	}
-	c := &clientView{}
+	c := &clientView{recorder: &command.Recorder{}}
 	c.v.term, c.v.renderer, c.v.remap = term, e.newRenderer(), remap
 	return c
 }

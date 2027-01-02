@@ -1,8 +1,6 @@
 package command
 
 import (
-	"slices"
-
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
@@ -64,15 +62,7 @@ func (s *State) InsertKeysUnrecorded(keys []editcmd.Key) Result {
 // 解決を待った後に補完の確定をやめたときに、確定のキーの KeyHook の中で置き換えた列（SubstituteKey(record, nil) の record）を
 // 取り除くのに使う。待つ間はその client のキーを処理しないので、記録の末尾は置き換えた列のままである。
 func (s *State) DropRecordedTail(keys []editcmd.Key) bool {
-	if len(keys) == 0 {
-		return true
-	}
-	n := len(s.macroRecord.recorded)
-	if s.macroRecord.recording == 0 || n < len(keys) || !slices.Equal(s.macroRecord.recorded[n-len(keys):], keys) {
-		return false
-	}
-	s.macroRecord.recorded = s.macroRecord.recorded[:n-len(keys)]
-	return true
+	return len(keys) == 0 || s.rec.dropTail(keys)
 }
 
 // InsertingAtSites は、インサートモードで、行ごとの同時の入力（FR-141。ビジュアルモードの I と A など）の間かを返す。

@@ -47,7 +47,6 @@ func TestVisualChangeExtentSuspend(t *testing.T) {
 	next.Attach(old.Shared)
 	feedKeys(old, "vlcX")
 	carry := old.SuspendMode()
-	next.TakeOver(old)
 	next.ResumeMode(carry)
 	feedKeys(next, "Y<Esc>j0.")
 	if got, want := next.buf.Text(), "Yabcdef\nXYcdef\nabcdef"; got != want {

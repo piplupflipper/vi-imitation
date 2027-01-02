@@ -74,7 +74,8 @@ func NewParser(km *Keymap) *Parser { return &Parser{km: km} }
 
 // SetRecording は、マクロの記録中かを Parser に知らせる。
 // 記録中は、ノーマルモードの初期状態の q を、記録の停止（KindRecordStop）として読む。
-// 記録を始める値（KindRecordStart）や止める値を実行した呼び出し元が、その都度呼ぶ。
+// 呼び出し元は、Feed、Resolve、Settles を呼ぶ前に、毎回呼ぶ。別の Parser が返した値（KindRecordStart と KindRecordStop）の実行でも、
+// 記録は始まるか止まるためである。解釈の途中の状態は捨てない。
 func (p *Parser) SetRecording(on bool) { p.recording = on }
 
 // SetVisual は、ビジュアルモードかを Parser に知らせる。
