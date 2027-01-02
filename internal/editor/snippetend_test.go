@@ -77,7 +77,7 @@ func TestSnippetSelectedRandom(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := buffer.New("top\n12  34\nend\n")
-		bs := &bufferState{buf: b, state: command.New(b, input.NewParser(input.DefaultKeymap()))}
+		bs := &bufferState{buf: b, state: command.New(b, input.NewParser(input.DefaultKeymap(Operations())))}
 		bs.state.SetCursor(buffer.Position{Line: 1, Byte: 3})
 		bs.state.Feed(editcmd.Rune('i'))
 		(&Editor{}).insertSnippet(bs, sn, 3, 3)
@@ -430,7 +430,7 @@ func TestInsertSnippetRange(t *testing.T) {
 		{"　é ab", 3, 8, "　[]"},
 	} {
 		b := buffer.New("top\n" + tt.line + "\nend\n")
-		bs := &bufferState{buf: b, state: command.New(b, input.NewParser(input.DefaultKeymap()))}
+		bs := &bufferState{buf: b, state: command.New(b, input.NewParser(input.DefaultKeymap(Operations())))}
 		bs.state.SetCursor(buffer.Position{Line: 1})
 		bs.state.Feed(editcmd.Rune('A'))
 		(&Editor{}).insertSnippet(bs, sn, tt.start, tt.end)

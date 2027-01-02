@@ -750,7 +750,7 @@ Go のコメントが「基本設計 4.6」や `req: FR-85` の形で参照し�
 - 良い例: 設定の表のコードを直し、`make docs` を実行する
 
 使い方の文書の「操作の ID の一覧」の `<!-- action-ids:begin -->` から `<!-- action-ids:end -->` までの表は、生成するコマンドが無い。
-`internal/input/action_test.go` の `TestActionIDDoc` が操作の表と照合し、ずれると、直すファイルの名前と正しい表を出力するので、その表で置き換える。
+`internal/editor/operations_test.go` の `TestActionIDDoc` が操作の表と照合し、ずれると、直すファイルの名前と正しい表を出力するので、その表で置き換える。
 
 ## コード断片の出典
 

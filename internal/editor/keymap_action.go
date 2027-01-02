@@ -93,7 +93,7 @@ func keymapAction(mode, lhs, id string, leader []editcmd.Key) (input.Binding, er
 	if err != nil {
 		return input.Binding{}, err
 	}
-	return input.UserBinding(mm, keys, id)
+	return input.UserBinding(Operations(), mm, keys, id)
 }
 
 // keymapCommand は、設定の keymap の右辺に Ex コマンドを書いた 1 件 c を、操作の表の登録にする（FR-154）。

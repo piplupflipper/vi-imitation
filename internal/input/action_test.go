@@ -1,8 +1,6 @@
 package input
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -42,7 +40,7 @@ func TestUserBinding(t *testing.T) {
 		{MapNormal, "Q", "select-all", BindAction, ""},
 		{MapVisual, "Q", "select-all", BindAction, ""},
 	} {
-		b, err := UserBinding(tt.mode, k(tt.keys), tt.id)
+		b, err := UserBinding(testOps, tt.mode, k(tt.keys), tt.id)
 		if err != nil {
 			t.Errorf("UserBinding(%s, %s, %s): %v", ModeName(tt.mode), tt.keys, tt.id, err)
 			continue
@@ -52,15 +50,15 @@ func TestUserBinding(t *testing.T) {
 			t.Errorf("UserBinding(%s, %s, %s) = %+v", ModeName(tt.mode), tt.keys, tt.id, b)
 		}
 	}
-	if b, _ := UserBinding(MapNormal, k("Q"), "find-forward"); !b.TakesChar {
+	if b, _ := UserBinding(testOps, MapNormal, k("Q"), "find-forward"); !b.TakesChar {
 		t.Errorf("find-forward の TakesChar = false")
 	}
-	if b, _ := UserBinding(MapNormal, k("Q"), "insert"); b.NextMode != editcmd.ModeInsert {
+	if b, _ := UserBinding(testOps, MapNormal, k("Q"), "insert"); b.NextMode != editcmd.ModeInsert {
 		t.Errorf("insert の NextMode = %v", b.NextMode)
 	}
 	// rename は、既定のキー <leader>ln と同じ、コマンドラインに :rename と現在の名前を入れて止まる操作になる（FR-520）。
-	def, ok := DefaultKeymap().Lookup(MapNormal, k("<Space>ln"))
-	if b, err := UserBinding(MapNormal, k("<F2>"), "rename"); err != nil || !ok || !b.User || !b.Ref.CommandLine() ||
+	def, ok := DefaultKeymap(testOps).Lookup(MapNormal, k("<Space>ln"))
+	if b, err := UserBinding(testOps, MapNormal, k("<F2>"), "rename"); err != nil || !ok || !b.User || !b.Ref.CommandLine() ||
 		b.Ref != def.Ref || b.NextMode != def.NextMode || b.Description != def.Description {
 		t.Errorf("rename = %+v, %v, want the same action as %+v", b, err, def)
 	}
@@ -81,7 +79,7 @@ func TestUserBinding(t *testing.T) {
 		{MapNormal, "1", "left", "先に読まれる"},
 		{MapOperatorPending, "Q", "left", "割り当てられないモード"},
 	} {
-		if _, err := UserBinding(tt.mode, k(tt.keys), tt.id); err == nil || !strings.Contains(err.Error(), tt.want) {
+		if _, err := UserBinding(testOps, tt.mode, k(tt.keys), tt.id); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("UserBinding(%s, %s, %s): err = %v, want %q", ModeName(tt.mode), tt.keys, tt.id, err, tt.want)
 		}
 	}
@@ -91,9 +89,9 @@ func TestUserBinding(t *testing.T) {
 //
 // req: FR-126
 func TestOverride(t *testing.T) {
-	km := DefaultKeymap()
+	km := DefaultKeymap(testOps)
 	k := editcmd.MustParseKeys
-	b, err := UserBinding(MapNormal, k("w"), "word-end")
+	b, err := UserBinding(testOps, MapNormal, k("w"), "word-end")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +115,7 @@ func TestOverride(t *testing.T) {
 	}
 
 	// インサートモードの <BS> を別の操作にする。
-	b, err = UserBinding(MapInsert, k("<BS>"), "insert.delete-char")
+	b, err = UserBinding(testOps, MapInsert, k("<BS>"), "insert.delete-char")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +142,7 @@ func TestOverride(t *testing.T) {
 //
 // req: FR-127
 func TestInsertAction(t *testing.T) {
-	p := NewParser(DefaultKeymap())
+	p := NewParser(DefaultKeymap(testOps))
 	for keys, id := range map[string]string{
 		"<Left>": "insert.left", "<Right>": "insert.right", "<Up>": "insert.up", "<Down>": "insert.down",
 		"<Home>": "insert.line-start", "<End>": "insert.line-end", "<PageUp>": "insert.page-up", "<PageDown>": "insert.page-down",
@@ -168,7 +166,7 @@ func TestInsertAction(t *testing.T) {
 	}
 	// 既定のキーの無い insert.delete-to-line-end も、ID の一覧にある。
 	found := false
-	for _, a := range Actions() {
+	for _, a := range Actions(testOps) {
 		if a.ID == "insert.delete-to-line-end" {
 			found = a.Modes == MapInsert && a.Kind == BindAction
 		}
@@ -213,7 +211,7 @@ func TestActionIDUnique(t *testing.T) {
 				if mode == MapVisual {
 					want = BindOperator
 				}
-				b, err := UserBinding(mode, editcmd.MustParseKeys("<F2>"), s.id)
+				b, err := UserBinding(testOps, mode, editcmd.MustParseKeys("<F2>"), s.id)
 				if err != nil || b.Kind != want || b.Modes != mode {
 					t.Errorf("UserBinding(%s, %s) = %+v, %v", ModeName(mode), s.id, b, err)
 				}
@@ -269,58 +267,10 @@ func TestActionIDUnique(t *testing.T) {
 	}
 
 	ids := map[string]MapMode{}
-	for _, a := range Actions() {
+	for _, a := range Actions(testOps) {
 		if old, ok := ids[a.ID]; ok && (!perMode[a.ID] || old&a.Modes != 0) {
 			t.Errorf("Actions に ID %s が 2 件ある", a.ID)
 		}
 		ids[a.ID] |= a.Modes
-	}
-}
-
-// 操作の ID の一覧（docs/usage.md の「操作の ID の一覧」）が、Actions と同じである。
-// 本文は docs/usage/ のファイルに分けてあるので、印のあるファイルを探す。
-// ずれたら、失敗の文言に出す表で、文言が指すファイルの印の間を置き換える。
-//
-// req: FR-126
-func TestActionIDDoc(t *testing.T) {
-	const begin, end = "<!-- action-ids:begin -->\n", "<!-- action-ids:end -->"
-	paths, err := filepath.Glob("../../docs/usage/*.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var file, rest string // 始まりの印のあるファイルと、印の後の本文
-	for _, p := range paths {
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, after, ok := strings.Cut(string(data), begin)
-		if !ok {
-			continue
-		}
-		if file != "" {
-			t.Fatalf("%q が %s と docs/usage/%s にある", begin, file, filepath.Base(p))
-		}
-		file, rest = "docs/usage/"+filepath.Base(p), after
-	}
-	if file == "" {
-		t.Fatalf("docs/usage/ のファイルに %q が無い", begin)
-	}
-	got, _, ok := strings.Cut(rest, end)
-	if !ok {
-		t.Fatalf("%s に %q が無い", file, end)
-	}
-	if want := actionIDTable(); got != want {
-		t.Errorf("%s の操作の ID の一覧が操作の表とずれている。印の間を次の表に置き換える:\n%s", file, want)
-	}
-	seen := map[string]bool{}
-	for _, a := range Actions() {
-		if a.Description == "" || a.Modes == 0 {
-			t.Errorf("%s: %+v", a.ID, a)
-		}
-		if seen[a.ID+a.Kind.String()] {
-			t.Errorf("%s (%v) が 2 件ある", a.ID, a.Kind)
-		}
-		seen[a.ID+a.Kind.String()] = true
 	}
 }

@@ -682,7 +682,7 @@ func TestSurroundedResult(t *testing.T) {
 //
 // req: FR-488
 func TestSurroundInputExtObject(t *testing.T) {
-	km := input.DefaultKeymap()
+	km := defaultKeymap()
 	ref := editcmd.Ref{Extension: "x", ID: "word"}
 	if err := km.Bind(input.Binding{Kind: input.BindTextObject, Keys: editcmd.MustParseKeys("iz"), Ref: ref}); err != nil {
 		t.Fatal(err)

@@ -331,7 +331,7 @@ func TestVim(t *testing.T) {
 // Vim と意図して違うケース（visualYankDiffs）は、バッファとカーソルをその表の値と比べる。
 func runVimCases(t *testing.T, cases []vimCase) {
 	t.Helper()
-	runVimCasesKeymap(t, cases, input.DefaultKeymap)
+	runVimCasesKeymap(t, cases, defaultKeymap)
 }
 
 // runVimCasesKeymap は、runVimCases を、keymap が返すキーマップで解釈して行う。
@@ -375,7 +375,7 @@ func runVimCasesKeymap(t *testing.T, cases []vimCase, keymap func() *input.Keyma
 // setup は、text（"|" がカーソル）を内容とするバッファの State を作る。
 func setup(t *testing.T, text string) *State {
 	t.Helper()
-	return setupKeymap(t, text, input.DefaultKeymap())
+	return setupKeymap(t, text, defaultKeymap())
 }
 
 // setupKeymap は、setup を、km で解釈する State で行う。

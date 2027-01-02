@@ -14,17 +14,16 @@ import (
 // actionFunc は、本体の対象を取らない操作 1 つの実装である。
 type actionFunc func(s *State, cmd editcmd.Command) error
 
-// actions は、本体の対象を取らない操作の表である。キーは input の表の ID である。
+// actions は、本体の対象を取らない操作のうち、操作の表（operations）に移していないものの実装の表である。キーは input の表の ID である。
 //
 // req: FR-02
 var actions map[string]actionFunc
 
-// repeatableActions は、ドットリピートで繰り返す操作である。
+// repeatableActions は、actions の操作のうち、ドットリピートで繰り返すものである。
 // インサートモードへ移る操作（i、a、o など）は、インサートモードを抜けた時点で記録するので、ここには入れない。
 var repeatableActions = map[string]bool{
 	"delete-char":        true,
 	"delete-char-before": true,
-	"replace-char":       true,
 	"toggle-case-char":   true,
 	"join-lines":         true,
 	"put-after":          true,
@@ -50,7 +49,6 @@ func init() {
 	actions = map[string]actionFunc{
 		"delete-char":        actDeleteChar,
 		"delete-char-before": actDeleteCharBefore,
-		"replace-char":       actReplaceChar,
 		"delete-to-line-end": actShorthand("delete", editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: "line-end"}}),
 		"change-to-line-end": actShorthand("change", editcmd.Target{Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: "line-end"}}),
 		"substitute-line":    actShorthand("change", editcmd.Target{Kind: editcmd.TargetLine}),
@@ -89,7 +87,6 @@ func init() {
 		"visual-swap":       actVisualSwap,
 		"visual-reselect":   actVisualReselect,
 		"select-all":        actSelectAll,
-		"page-down":         actPage(true),
 		"page-up":           actPage(false),
 		// スクロールの操作（FR-173。scroll.go）。
 		"half-page-down":                      actHalfPage(true),
@@ -124,7 +121,6 @@ func init() {
 		"diff-fold-unchanged": actDiff(ex.DiffFoldUnchanged),
 
 		"popup-focus": actPopupFocus,
-		"suspend":     actSuspend,
 		// * と # は、移らずに検索のパターンと向きを決める（FR-139。search.go）。
 		"search-word-forward":  actSearchWord(false),
 		"search-word-backward": actSearchWord(true),
@@ -150,7 +146,7 @@ func actPopupFocus(s *State, _ editcmd.Command) error {
 	return s.navigate(ex.Action{Kind: ex.ActionPopup, Popup: ex.PopupFocus})
 }
 
-// actSuspend は、<C-z> で、シェルの背面へ移す動作を Result.Actions で返す（:suspend と同じ）。
+// actSuspend は、<C-z>、:suspend、:stop で、シェルの背面へ移す動作を Result.Actions で返す。
 // ビジュアルモードでは、ノーマルモードに戻してから移す。回数は使わない。
 //
 // req: FR-453
@@ -166,6 +162,9 @@ func actSuspend(s *State, _ editcmd.Command) error {
 func (s *State) action(cmd editcmd.Command) error {
 	if !cmd.Action.Builtin() {
 		return s.extAction(cmd)
+	}
+	if op, ok := lookupOperation(cmd.Action); ok {
+		return op.run(s, cmd)
 	}
 	f, ok := actions[cmd.Action.ID]
 	if !ok {

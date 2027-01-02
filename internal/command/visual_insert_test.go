@@ -15,9 +15,9 @@ import (
 func setupInsertKeys(t *testing.T, text string) *State {
 	t.Helper()
 	s := setup(t, text)
-	km := input.DefaultKeymap()
+	km := defaultKeymap()
 	for keys, id := range map[string]string{"<C-w>": "insert.delete-prev-word", "<C-u>": "insert.delete-to-line-start"} {
-		b, err := input.UserBinding(input.MapInsert, editcmd.MustParseKeys(keys), id)
+		b, err := input.UserBinding(operationTable(), input.MapInsert, editcmd.MustParseKeys(keys), id)
 		if err != nil {
 			t.Fatal(err)
 		}

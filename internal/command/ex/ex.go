@@ -1,6 +1,6 @@
 // Package ex は、コマンドラインモードで確定した Ex コマンドの文字列を解析し、実行する（FR-08、FR-09）。
 //
-// 基本設計 2 章の internal/command の下にあり、土台の層の internal/buffer、internal/option、internal/pattern だけを import する。
+// 基本設計 2 章の internal/command の下にあり、土台の層の internal/buffer、internal/editcmd、internal/option、internal/pattern だけを import する。
 // バッファを編集するコマンド（:s、:g、:v、:d）は、バッファへ直接トランザクションを適用する。
 // 保存、終了、ファイルを開くといったエディタの状態に関わるコマンド（:w、:q、:wq、:x、:e）は、
 // Action の値として呼び出し側へ返し、このパッケージではファイルを読み書きしない。
@@ -24,7 +24,7 @@
 //	:tab.sendall [N]     client のすべてのタブを client N へ送る ActionTabSend（All）を返す（FR-409）。名前は省略できない
 //	:tab.split [right|down|left]  いまのペインを分割し、新しい client にカーソルのあるタブを引き取らせる ActionTabSplit を返す（FR-410）。
 //	                     向きを省けば右。名前は省略できない
-//	:sus[pend][!]、:st[op][!]  シェルの背面へ移す ActionSuspend を返す（FR-453）。'autowrite' が無いので、! の有無で動作は同じ
+//	:sus[pend][!]、:st[op][!]  シェルの背面へ移す操作 suspend を呼ぶ ActionOperation を返す（FR-453）。'autowrite' が無いので、! の有無で動作は同じ
 //	:popu[p]             カーソルのあるタブをポップアップへ縮める ActionPopup（PopupShrink）を返す（FR-70。名前は仮）
 //	:tabop[en]           ポップアップをタブへ広げる ActionPopup（PopupExpand）を返す（FR-70。名前は仮。:tabo は Vim の :tabonly なので 5 文字）
 //	:diffs[plit] {file}  file を別のペインの client で開いて見比べる ActionDiff（DiffSplit）を返す（FR-99。名前は仮）
@@ -141,6 +141,7 @@ import (
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
+	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
@@ -205,7 +206,11 @@ const (
 	// （:tab.split。FR-410）。Split に分割の向きを入れる。ペインを分割するのと、引き取らせるのは呼び出し側である。
 	ActionTabSplit
 	// ActionSuspend は、操作した編集の client をシェルの背面へ移す動作である（<C-z>、:suspend、:stop。FR-453）。
+	// 積むのは操作 suspend の実装（internal/command）で、Execute は返さない。
 	ActionSuspend
+	// ActionOperation は、キーからも呼べる操作を実行する動作である。Operation に操作を入れる。
+	// 操作の実装は internal/command にあり、State が、この動作を呼び出し側へ返さずに実行する。
+	ActionOperation
 )
 
 // SplitDir は、ActionTabSplit の分割の向きである。
@@ -314,6 +319,8 @@ type Action struct {
 	Popup PopupOp
 	// Split は、ActionTabSplit の分割の向きである。
 	Split SplitDir
+	// Operation は、ActionOperation で実行する操作である。
+	Operation editcmd.Ref
 }
 
 // Deletion は、:d が消した行の記録である。

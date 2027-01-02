@@ -8,7 +8,7 @@ import "testing"
 // req: FR-463
 func TestPurposes(t *testing.T) {
 	known := map[string]bool{}
-	for _, a := range Actions() {
+	for _, a := range Actions(testOps) {
 		known[a.ID] = true
 	}
 	for _, k := range ParserKeys() {

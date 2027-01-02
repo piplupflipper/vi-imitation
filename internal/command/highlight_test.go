@@ -104,7 +104,7 @@ func TestSearchWordAfterOperator(t *testing.T) {
 	// * と # は操作の表にあり、オペレーターの後で使えるモーションの表には無い。
 	for _, id := range []string{"search-word-forward", "search-word-backward"} {
 		var kinds []input.BindingKind
-		for _, b := range input.DefaultKeymap().Bindings() {
+		for _, b := range defaultKeymap().Bindings() {
 			if b.Ref.ID == id {
 				kinds = append(kinds, b.Kind)
 			}

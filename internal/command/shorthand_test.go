@@ -180,8 +180,8 @@ var vimYankLineCases = []vimCase{
 // req: FR-126
 func TestYankLineKeymap(t *testing.T) {
 	keymap := func() *input.Keymap {
-		km := input.DefaultKeymap()
-		b, err := input.UserBinding(input.MapNormal, editcmd.MustParseKeys("Y"), "yank-line")
+		km := defaultKeymap()
+		b, err := input.UserBinding(operationTable(), input.MapNormal, editcmd.MustParseKeys("Y"), "yank-line")
 		if err != nil {
 			t.Fatal(err)
 		}

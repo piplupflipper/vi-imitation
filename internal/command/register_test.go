@@ -341,9 +341,9 @@ func TestMacroSpecialKeysThroughRegister(t *testing.T) {
 		// 設定の keymap でしか出ないキーと、修飾キーの付いたキー。Vim では <C-Left> を b、<F13> を w、<M-x> を x に割り当てて確かめた。
 		{"修飾キーと F13", "$<C-Left>i[<Esc>0<F13><M-x>", "abc ef [ghi"},
 	}
-	km := input.DefaultKeymap()
+	km := defaultKeymap()
 	for keys, id := range map[string]string{"<C-Left>": "word-prev", "<F13>": "word-next", "<M-x>": "delete-char"} {
-		b, err := input.UserBinding(input.MapNormal, editcmd.MustParseKeys(keys), id)
+		b, err := input.UserBinding(operationTable(), input.MapNormal, editcmd.MustParseKeys(keys), id)
 		if err != nil {
 			t.Fatal(err)
 		}

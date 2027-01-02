@@ -86,9 +86,9 @@ func TestVisualYankDiffsUsed(t *testing.T) {
 func setupSelectAll(t *testing.T, text string) *State {
 	t.Helper()
 	s := setup(t, text)
-	km := input.DefaultKeymap()
+	km := defaultKeymap()
 	for _, m := range []input.MapMode{input.MapNormal, input.MapVisual} {
-		b, err := input.UserBinding(m, editcmd.MustParseKeys("<C-a>"), "select-all")
+		b, err := input.UserBinding(operationTable(), m, editcmd.MustParseKeys("<C-a>"), "select-all")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +347,7 @@ func TestSelectAllExtension(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			km := extKeymap(t)
 			for _, m := range []input.MapMode{input.MapNormal, input.MapVisual} {
-				b, err := input.UserBinding(m, editcmd.MustParseKeys("<C-a>"), "select-all")
+				b, err := input.UserBinding(operationTable(), m, editcmd.MustParseKeys("<C-a>"), "select-all")
 				if err != nil {
 					t.Fatal(err)
 				}
