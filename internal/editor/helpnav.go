@@ -102,7 +102,7 @@ func (p helpPlace) in(lines []helpLine) buffer.Position {
 // 見つからなければ E149 を返す（Vim と同じ番号）。語の一覧を開く語（wantsHelpList）では、一覧を開けなかったときだけ呼ばれる。
 //
 // req: FR-89
-func (e *Editor) openHelp(word string) error {
+func (e session) openHelp(word string) error {
 	word = strings.TrimSpace(word)
 	p, ok := e.helpPage(word)
 	switch {
@@ -164,7 +164,7 @@ func (e *Editor) keyWord(word string) bool {
 //  3. 文書の中の語（helpDoc.find）: 語のある節の、その行。語で始まるヘルプの語（:help reg）が見つかれば、その語の説明
 //
 // req: FR-459
-func (e *Editor) helpPage(word string) (*helpPage, bool) {
+func (e session) helpPage(word string) (*helpPage, bool) {
 	s := e.helpSource()
 	if word == "" || word == helpContentsWord {
 		return e.contentsPage(), true
@@ -201,7 +201,7 @@ func (e *Editor) helpPage(word string) (*helpPage, bool) {
 }
 
 // pageOf は、行き先 ref の 1 画面を作る。
-func (e *Editor) pageOf(ref helpRef) (*helpPage, bool) {
+func (e session) pageOf(ref helpRef) (*helpPage, bool) {
 	switch {
 	case ref.contents:
 		return e.contentsPage(), true
@@ -227,7 +227,7 @@ func (e *Editor) pageOf(ref helpRef) (*helpPage, bool) {
 }
 
 // helpFloat は、読み込んでいる client がフォーカスを入れて出しているヘルプの窓を返す。無ければ nil である。
-func (e *Editor) helpFloat() *floatState {
+func (e session) helpFloat() *floatState {
 	if f := e.float; f != nil && f.help != nil && f.focused && e.cur == f.bs {
 		return f
 	}
@@ -237,7 +237,7 @@ func (e *Editor) helpFloat() *floatState {
 // showHelp は、画面 p を出す。ヘルプの窓を出していれば、その窓の中身を差し替え、見ていたところを戻れるように残す。
 //
 // req: FR-88, FR-460
-func (e *Editor) showHelp(p *helpPage) {
+func (e session) showHelp(p *helpPage) {
 	f := e.helpFloat()
 	if f == nil {
 		f = &floatState{floatContent: &floatContent{kind: floatText}, scratch: true, center: true, focused: true, closeOnQ: true, help: &helpState{}}
@@ -251,7 +251,7 @@ func (e *Editor) showHelp(p *helpPage) {
 }
 
 // helpVisit は、窓 f で今見ているところを返す。
-func (e *Editor) helpVisit(f *floatState) helpVisit {
+func (e session) helpVisit(f *floatState) helpVisit {
 	c := f.bs.state.Cursor()
 	return helpVisit{
 		ref: f.help.page.ref, cursor: c, top: e.helpViewport(f).Top(), width: f.help.width, place: helpPlaceOf(f.help.lines, c),
@@ -259,12 +259,12 @@ func (e *Editor) helpVisit(f *floatState) helpVisit {
 }
 
 // helpViewport は、窓 f の縦のスクロールの口である。
-func (e *Editor) helpViewport(f *floatState) floatViewport {
+func (e session) helpViewport(f *floatState) floatViewport {
 	return floatViewport{f: f, r: e.renderer, ct: f.floatContent}
 }
 
 // helpWidth は、窓 f の本文の列数である。部品の client が描く窓では、その画面の幅で決める。
-func (e *Editor) helpWidth(f *floatState) int {
+func (e session) helpWidth(f *floatState) int {
 	if c := f.remote; c != nil && c.r.Width > 0 {
 		return max(min(c.r.Width-2, helpMaxWidth), 1)
 	}
@@ -272,7 +272,7 @@ func (e *Editor) helpWidth(f *floatState) int {
 }
 
 // setHelpPage は、窓 f の中身を画面 p にし、カーソルを、節の中の行を指す画面ではその行へ、ほかでは先頭へ置く。
-func (e *Editor) setHelpPage(f *floatState, p *helpPage) {
+func (e session) setHelpPage(f *floatState, p *helpPage) {
 	f.help.page = p
 	f.title = "ヘルプ: " + p.title
 	e.layoutHelp(f)
@@ -285,7 +285,7 @@ func (e *Editor) setHelpPage(f *floatState, p *helpPage) {
 }
 
 // layoutHelp は、窓 f の画面を今の幅の行にし、バッファに入れる。
-func (e *Editor) layoutHelp(f *floatState) {
+func (e session) layoutHelp(f *floatState) {
 	h := f.help
 	h.width = e.helpWidth(f)
 	h.lines = h.page.layout(h.width)
@@ -304,7 +304,7 @@ func helpLineOf(lines []helpLine, source int) int {
 
 // syncHelp は、読み込んでいる client のヘルプの窓の幅が変わっていれば（端末の大きさが変わった、端末多重化ソフトのポップアップが
 // 開いた）、中身を新しい幅で作り直す。カーソルは、同じリンクか、同じ内容の行に置き直す。描く前に呼ぶ。
-func (e *Editor) syncHelp() {
+func (e session) syncHelp() {
 	f := e.float
 	if f == nil || f.help == nil || f.help.width == e.helpWidth(f) {
 		return
@@ -346,7 +346,7 @@ func helpMoveKey(k editcmd.Key) bool {
 // 設定の左辺の途中（g<Tab> の g の後）と、State がキーの列の途中のときは渡さない。回数の後（3<Tab>）は渡す。
 //
 // req: FR-460
-func (e *Editor) helpTyped(k editcmd.Key) bool {
+func (e session) helpTyped(k editcmd.Key) bool {
 	return helpMoveKey(k) && e.helpFloat() != nil && !e.remap.pendingKeys() && e.mapMode() == mapNormal
 }
 
@@ -362,7 +362,7 @@ func (e *Editor) helpTyped(k editcmd.Key) bool {
 // ヘルプの外と同じ動き（次のタブへ移る）にする。
 //
 // req: FR-460
-func (e *Editor) helpKey(f *floatState, k editcmd.Key) (bool, []editcmd.Key) {
+func (e session) helpKey(f *floatState, k editcmd.Key) (bool, []editcmd.Key) {
 	typed := !f.bs.state.KeyMapped()
 	if typed && isCountKey(k, len(f.count) > 0) {
 		f.count = append(f.count, k)
@@ -388,7 +388,7 @@ func (e *Editor) helpKey(f *floatState, k editcmd.Key) (bool, []editcmd.Key) {
 }
 
 // moveHelpLink は、窓 f のカーソルを、n 個先（負なら前）のリンクか語へ移す。端では反対の端へ回る。
-func (e *Editor) moveHelpLink(f *floatState, n int) {
+func (e session) moveHelpLink(f *floatState, n int) {
 	stops := helpStops(f.help.lines)
 	if len(stops) == 0 {
 		e.message = infoMessage("この画面にリンクはありません")
@@ -412,7 +412,7 @@ func (e *Editor) moveHelpLink(f *floatState, n int) {
 }
 
 // travelHelp は、窓 f で、次に見ていたところへ n 回進む（負なら、前に見ていたところへ戻る）。足りなければ、端まで移って知らせる。
-func (e *Editor) travelHelp(f *floatState, n int) {
+func (e session) travelHelp(f *floatState, n int) {
 	from, to, none := &f.help.fwd, &f.help.back, "次に見ていたところはありません"
 	if n < 0 {
 		from, to, none, n = &f.help.back, &f.help.fwd, "前に見ていたところはありません", -n
@@ -423,7 +423,7 @@ func (e *Editor) travelHelp(f *floatState, n int) {
 }
 
 // revisitHelp は、並び from の最も近いところへ移り、今見ているところを並び to に足す。無ければ none をメッセージの行に出す。
-func (e *Editor) revisitHelp(f *floatState, from, to *[]helpVisit, none string) {
+func (e session) revisitHelp(f *floatState, from, to *[]helpVisit, none string) {
 	if len(*from) == 0 {
 		e.message = infoMessage(none)
 		return
@@ -448,7 +448,7 @@ func (e *Editor) revisitHelp(f *floatState, from, to *[]helpVisit, none string) 
 // ヘルプの語と一致すれば、その説明を開く。どちらでもなければ知らせる。
 //
 // req: FR-460
-func (e *Editor) followHelp(f *floatState) {
+func (e session) followHelp(f *floatState) {
 	c := f.bs.state.Cursor()
 	if c.Line >= len(f.help.lines) {
 		return

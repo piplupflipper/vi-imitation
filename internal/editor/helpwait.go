@@ -21,7 +21,7 @@ const helpOpening = "ヘルプの語の一覧を開いています（<Esc> で�
 const helpListTitle = "ヘルプ"
 
 // startHelpWait は、拡張機能 owner に、語 word の一覧を頼み、窓が出るのを待ち始める。頼めなければ誤りを返す。
-func (e *Editor) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word string, cursor buffer.Position) error {
+func (e session) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word string, cursor buffer.Position) error {
 	e.syncChanges(bs, bs.state.PendingChanges())
 	back := e.helpTrail()
 	return e.startWindowWait(&windowWait{
@@ -42,7 +42,7 @@ func (e *Editor) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word st
 }
 
 // helpTrail は、読み込んでいる client がヘルプの窓を出していれば、一覧から選んだ後に戻れるように、見ていたところの並びを返す。
-func (e *Editor) helpTrail() []helpVisit {
+func (e session) helpTrail() []helpVisit {
 	f := e.helpFloat()
 	if f == nil {
 		return nil

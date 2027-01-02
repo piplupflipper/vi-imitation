@@ -51,7 +51,7 @@ func (e *Editor) selectsSync(id string) bool {
 // 送るまでの期限は再生の期限（Config.ReplayTimeout）で、超えたら再生を止めて知らせる。
 //
 // req: FR-19, FR-106
-func (e *Editor) startSelectReplay(f *floatState) error {
+func (e session) startSelectReplay(f *floatState) error {
 	c := e.view
 	e.tagSeq++
 	w := &replayWait{
@@ -75,7 +75,7 @@ func (e *Editor) startSelectReplay(f *floatState) error {
 }
 
 // selectWaitOf は、読み込んでいる client が、ファインダー f の <CR> の待ちで、まだ view/selectSync を送っていなければ、その待ちを返す。
-func (e *Editor) selectWaitOf(f *floatState) *replayWait {
+func (e session) selectWaitOf(f *floatState) *replayWait {
 	if c := e.view; c != nil {
 		if w := c.replay; w != nil && w.selecting && w.float == f && w.params == nil {
 			return w
@@ -90,7 +90,7 @@ func (e *Editor) selectWaitOf(f *floatState) *replayWait {
 // 拡張機能が view/selectSync を知らなければ（selectsSync）、view/select を送り、応答を待たずに再生を続ける。
 //
 // req: FR-19, FR-105, FR-106
-func (e *Editor) sendSelectReplay(w *replayWait, f *floatState, p ext.ViewSelectParams) {
+func (e session) sendSelectReplay(w *replayWait, f *floatState, p ext.ViewSelectParams) {
 	c := e.view
 	if !e.selectsSync(f.ext) {
 		if w.stopTimer != nil {
@@ -152,7 +152,7 @@ func (e *Editor) finishSelectWait(c *clientView, w *replayWait, err error) {
 
 // selectClosed は、ファインダー f が閉じたときに呼び、f の <CR> が答えた一覧を待っていた（view/selectSync を送る前の）なら、
 // 再生を止めて知らせる（拡張機能が view/close で閉じた、拡張機能が終わった、など）。
-func (e *Editor) selectClosed(f *floatState) {
+func (e session) selectClosed(f *floatState) {
 	w := e.selectWaitOf(f)
 	if w == nil {
 		return
@@ -177,7 +177,7 @@ func (e *Editor) selectClosed(f *floatState) {
 // キーの一覧に無い行は、再生を止める誤りを返す。
 //
 // req: FR-19, FR-107
-func (e *Editor) selectedReplayRest(w *replayWait) ([]command.ReplaySegment, error) {
+func (e session) selectedReplayRest(w *replayWait) ([]command.ReplaySegment, error) {
 	p := *w.exec
 	var keys []editcmd.Key
 	switch {
@@ -249,7 +249,7 @@ func (e *Editor) selectAnswerErr(w *replayWait, rerr error) error {
 
 // selectWaitFor は、読み込んでいる client の待ちが、拡張機能 extID への view/selectSync の応答の待ちかを返す。
 // その拡張機能が、選んだ項目への処理として送る editor/execute は、待っている間でも受け付ける（editorExecuteRequest）。
-func (e *Editor) selectWaitFor(extID string) bool {
+func (e session) selectWaitFor(extID string) bool {
 	c := e.view
 	return c != nil && c.replay != nil && c.replay.selecting && c.replay.params != nil && c.replay.ref.Extension == extID
 }

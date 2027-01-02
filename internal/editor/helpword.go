@@ -140,7 +140,7 @@ func (e *Editor) helpSource() *helpSource {
 }
 
 // helpOptionValue は、設定の項目 d の今の値を返す。範囲がバッファごとの項目では、カーソルのあるタブのものである。
-func (e *Editor) helpOptionValue(d option.Def) option.Value {
+func (e session) helpOptionValue(d option.Def) option.Value {
 	if d.Scope != option.ScopeBuffer {
 		return e.options.Get(d.Name)
 	}
@@ -471,7 +471,7 @@ func (s *helpSource) normalizeKey(word string) string {
 }
 
 // helpEntries は、語 word の説明を、本体の材料から作って返す（helpSource.entries）。
-func (e *Editor) helpEntries(word string) []helpEntry { return e.helpSource().entries(word) }
+func (e session) helpEntries(word string) []helpEntry { return e.helpSource().entries(word) }
 
 // entries は、語 word の説明を、キー、設定、コマンド、操作の順に返す（Vim の :help と同じく、: の無い語はまずキーとして引く）。
 // 語の一覧に無ければ空を返す。

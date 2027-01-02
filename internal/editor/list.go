@@ -22,7 +22,7 @@ import (
 // editorList は、一覧 kind の写しを返す。読み込んでいる client を、問い合わせを始めた client として扱う。
 //
 // req: FR-107
-func (e *Editor) editorList(kind ext.EditorListKind) ext.EditorListResult {
+func (e session) editorList(kind ext.EditorListKind) ext.EditorListResult {
 	var r ext.EditorListResult
 	switch kind {
 	case ext.ListTabs:
@@ -62,7 +62,7 @@ type execGrant struct {
 
 // grantExecute は、拡張機能 extID のポップアップで利用者が項目を選んだことを覚え、view/select に付ける選択の番号を返す。
 // 拡張機能ごとに最後の 1 回だけを覚える（前の選択への editor/execute は断る）。
-func (e *Editor) grantExecute(extID string) uint64 {
+func (e session) grantExecute(extID string) uint64 {
 	e.execGrants.seq++
 	if e.execGrants.byExt == nil {
 		e.execGrants.byExt = map[string]execGrant{}
@@ -177,7 +177,7 @@ func (e *Editor) keyRowOf(label string) (keyRow, error) {
 // どれもマクロに記録しない（選んだ <CR> が記録されている）。ドットリピートの値は、Keys と Command では打ったときと同じく替わる。
 //
 // req: FR-107, FR-148
-func (e *Editor) editorExecute(p ext.EditorExecuteParams, back []helpVisit) {
+func (e session) editorExecute(p ext.EditorExecuteParams, back []helpVisit) {
 	if p.Help != "" {
 		if err := e.openListedHelp(p.Help, back); err != nil {
 			e.showError(err)
@@ -206,7 +206,7 @@ func (e *Editor) editorExecute(p ext.EditorExecuteParams, back []helpVisit) {
 
 // listTabs は、すべての編集の client のタブを、client の古い順に、タブの並びの順で返す。
 // カーソルのあるタブは、フォーカスのあるポップアップを開いている client では、ポップアップを開いたときのタブである（Editor.tab）。
-func (e *Editor) listTabs() []ext.ListTab {
+func (e session) listTabs() []ext.ListTab {
 	var out []ext.ListTab
 	for _, c := range e.clients {
 		if c.detached {
@@ -288,7 +288,7 @@ func listKeys(rows []keyRow) []ext.ListKey {
 
 // listRegisters は、カーソルのあるバッファのレジスターと履歴（:registers の一覧と同じ並び）を返す。
 // レジスターは client の間で共有する（FR-58）。
-func (e *Editor) listRegisters() []ext.ListRegister {
+func (e session) listRegisters() []ext.ListRegister {
 	entries := e.cur.state.Registers().List()
 	out := make([]ext.ListRegister, len(entries))
 	for i, en := range entries {
@@ -302,7 +302,7 @@ func (e *Editor) listRegisters() []ext.ListRegister {
 }
 
 // listJumps は、読み込んでいる client のジャンプリストを、古い順に返す。:jumps と同じく、先に同じ行の古い項目を除く（cleanupJumps）。
-func (e *Editor) listJumps() []ext.ListJump {
+func (e session) listJumps() []ext.ListJump {
 	e.cleanupJumps()
 	out := make([]ext.ListJump, 0, len(e.jumps))
 	for i, j := range e.jumps {

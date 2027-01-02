@@ -73,7 +73,7 @@ func addHelpCommands(cmds map[string]string) []error {
 // それ以外の操作なら false を返す。text は、コマンドラインから呼んだときの引数である。
 // bs は、操作を呼んだバッファである。出したポップアップへフォーカスが移ったら command.ErrBufferSwitched を返し、
 // マクロの再生の残りをポップアップのバッファで続けさせる（navigator.Navigate の <Tab> と同じ）。
-func (e *Editor) helpAction(bs *bufferState, ref editcmd.Ref, text string) (bool, error) {
+func (e session) helpAction(bs *bufferState, ref editcmd.Ref, text string) (bool, error) {
 	var err error
 	switch {
 	case ref.Extension == helpExtension && slices.Contains(helpCommandNames, ref.ID):
@@ -399,7 +399,7 @@ type keyRow struct {
 // 見出しと空の行の <CR> では何もしない。該当するキーが無ければ誤りを返す。
 //
 // req: FR-90, FR-463
-func (e *Editor) openKeyList(group string, prefix []editcmd.Key) error {
+func (e session) openKeyList(group string, prefix []editcmd.Key) error {
 	var head string
 	var lines []string
 	var at []*keyRow // 行ごとの、<CR> で実行するキー。見出しと空の行では nil
@@ -441,7 +441,7 @@ func (e *Editor) openKeyList(group string, prefix []editcmd.Key) error {
 // 操作の表に無い Parser のキー（回数、レジスター、マクロ、ドットリピート、do と dp）は、実行せずに理由を知らせる。
 //
 // req: FR-90
-func (e *Editor) selectKeyRow(r keyRow) {
+func (e session) selectKeyRow(r keyRow) {
 	e.closeFloat(true)
 	switch {
 	case len(r.Keys) == 0:
