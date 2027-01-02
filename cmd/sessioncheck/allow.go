@@ -10,7 +10,8 @@ type allowance struct {
 var allowed = []allowance{
 	{
 		mix{"completionExtArgs", "Editor.helpWordList"},
-		"読むのは利用者のキーマップで、どの client も同じ設定から作る。最初に求めた一覧を使い回す。ヘルプと一覧の組の移行で外す",
+		"読むのは、どの client も同じ設定から作るキーマップと、設定の項目の説明に書く今の値（helpOptionValue。カーソルのあるタブのもの）である。" +
+			"補完が使うのは語と種類だけで、値は結果に入らない。ヘルプと一覧の組の移行で外す",
 	},
 	{
 		mix{"completionJobDone", "Editor.resumeInput"},

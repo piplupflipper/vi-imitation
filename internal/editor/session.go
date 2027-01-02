@@ -29,6 +29,8 @@ type session struct {
 //   - 読み込んでいる client を読む前に、useClient で対象を読み込む（completionJobDone、finishResolveWait など）
 //   - 読み込んでいる client を使わない（確定を待っていない候補の答えを受ける insertResolved など）。make session-check の許す一覧にある
 //     メソッドは、これに当たらない
+//
+// どちらでもないメソッドを呼ぶことと、返した session を変数に入れるか関数に渡すことは、make session-check が検出する。
 func (e *Editor) on(c *clientView) session {
 	return session{Editor: e, viewFields: &c.v, view: c}
 }
