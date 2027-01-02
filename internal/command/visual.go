@@ -550,7 +550,7 @@ func (s *State) visualOperator(cmd editcmd.Command) error {
 	// c のようにインサートモードへ移る値は、s.dot をインサートモードを抜けるときに記録するので、範囲の大きさも入力の状態に預けて、
 	// 一緒に記録する（recordInsertDot）。
 	switch {
-	case err != nil || !repeatable(cmd):
+	case err != nil || !s.repeatable(cmd):
 	case s.mode == ModeInsert:
 		s.insert.visual = &ext
 	default:

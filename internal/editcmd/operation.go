@@ -60,10 +60,73 @@ type Operation struct {
 	Modes MapMode
 	// Description は、キーの一覧（FR-90）と操作の ID の一覧に出す説明文である。
 	Description string
-	// TakesChar は、キーの列の後に、文字の引数を 1 つ取るかを表す（r）。
-	TakesChar bool
+	// LineDescription は、オペレーターを重ねて行を対象にするキー（dd）の説明文である（FR-456）。
+	// ノーマルモードに割り当てられるオペレーターには必ず書き、ほかの操作には書かない。
+	LineDescription string
+	// Args は、文字の引数の取り方である。ゼロ値は、取らないことを表す。
+	Args CharArgs
+	// NextMode は、実行の後に移るモードである（i ならインサートモード）。
+	NextMode Mode
 	// Traits は、操作の性質である。
 	Traits Traits
+}
+
+// CharArgKind は、操作が取る文字の引数の種類である。受け取った文字を編集コマンドの値のどこに入れるかが、種類で決まる。
+type CharArgKind int
+
+// 文字の引数の種類。
+const (
+	// ArgNone は、文字の引数を取らないことを表す。
+	ArgNone CharArgKind = iota
+	// ArgChar は、1 つの文字である（r、f）。モーションとテキストオブジェクトでは Target.Char に、ほかの操作では Command.Char に入る。
+	ArgChar
+	// ArgSurround は、囲みの文字である（sa、sd、sr、is。基本設計 4.8）。テキストオブジェクトでは Target.Surround に、ほかの操作では
+	// Command.Surrounds に入る。
+	ArgSurround
+)
+
+// CharArgs は、操作が文字の引数をいくつ、何として取るかの宣言である。ゼロ値は、取らないことを表す。
+// 取る位置は、オペレーターでは対象の後（ビジュアルモードではキーの列の直後）、ほかの操作ではキーの列の直後である。
+// OneChar、Surrounds、SurroundsByCount で作る。
+type CharArgs struct {
+	// Kind は、文字の引数の種類である。
+	Kind CharArgKind
+	// N は、取る数である。ByCount が真なら 0 にする。
+	N int
+	// ByCount は、キーの前の回数の数だけ取ることを表す（2saiw([。回数を省けば 1 つ）。この回数は、対象の回数に掛けない（FR-487）。
+	ByCount bool
+}
+
+// OneChar は、文字を 1 つ取る宣言を返す（r、f）。
+func OneChar() CharArgs { return CharArgs{Kind: ArgChar, N: 1} }
+
+// Surrounds は、囲みの文字を n 個取る宣言を返す（sd は 1、sr は 2）。
+func Surrounds(n int) CharArgs { return CharArgs{Kind: ArgSurround, N: n} }
+
+// SurroundsByCount は、囲みの文字を、キーの前の回数の数だけ取る宣言を返す（sa と、ビジュアルモードの sr）。
+func SurroundsByCount() CharArgs { return CharArgs{Kind: ArgSurround, ByCount: true} }
+
+// Check は、種類が kind の操作に使えない取り方なら誤りを返す。
+func (a CharArgs) Check(kind OperationKind) error {
+	ok := false
+	switch a.Kind {
+	case ArgNone:
+		ok = a == CharArgs{}
+	case ArgChar:
+		ok = a == OneChar()
+	case ArgSurround:
+		switch kind {
+		case OpMotion:
+		case OpTextObject:
+			ok = a == Surrounds(1) // 対象の前の回数は、対象に掛ける（d2as(）
+		case OpOperator, OpAction:
+			ok = a.ByCount == (a.N == 0) && a.N >= 0
+		}
+	}
+	if !ok {
+		return fmt.Errorf("invalid character arguments for %v: %+v", kind, a)
+	}
+	return nil
 }
 
 // EditKind は、操作が、カーソルのあるバッファの本文を変えるかを表す。
@@ -84,6 +147,7 @@ type Traits struct {
 	Edits EditKind
 	// Repeats は、ドットリピート（.）で繰り返すことを表す（FR-06）。Edits が EditsText の操作だけが真にできる。
 	// インサートモードへ移る操作は、インサートモードを抜けた時点で記録するので、偽にする。
+	// インサートモードだけの操作も、入力の記録の一部として繰り返すので、偽にする。
 	Repeats bool
 }
 
@@ -102,6 +166,15 @@ func (op Operation) check() error {
 		return fmt.Errorf("operation %q: edits not specified", op.ID)
 	case op.Traits.Repeats && op.Traits.Edits != EditsText:
 		return fmt.Errorf("operation %q: repeats without edits", op.ID)
+	case op.Traits.Repeats && (op.NextMode == ModeInsert || op.Modes == MapInsert):
+		return fmt.Errorf("operation %q: repeats, but the input in insert mode is recorded instead", op.ID)
+	case op.NextMode == ModeInsert && op.Traits.Edits != EditsText:
+		return fmt.Errorf("operation %q: enters insert mode without edits", op.ID)
+	case (op.Kind == OpOperator && op.Modes&MapNormal != 0) != (op.LineDescription != ""):
+		return fmt.Errorf("operation %q: line description must be given exactly for operators in normal mode", op.ID)
+	}
+	if err := op.Args.Check(op.Kind); err != nil {
+		return fmt.Errorf("operation %q: %w", op.ID, err)
 	}
 	return nil
 }

@@ -163,11 +163,11 @@ func (s *State) action(cmd editcmd.Command) error {
 	if !cmd.Action.Builtin() {
 		return s.extAction(cmd)
 	}
-	if op, ok := lookupOperation(cmd.Action); ok {
-		return op.run(s, cmd)
+	f := actions[cmd.Action.ID]
+	if op, ok := s.ops.lookup(cmd.Action); ok {
+		f = op.impl.action
 	}
-	f, ok := actions[cmd.Action.ID]
-	if !ok {
+	if f == nil {
 		return failf("unknown action %q", cmd.Action.ID)
 	}
 	return f(s, cmd)

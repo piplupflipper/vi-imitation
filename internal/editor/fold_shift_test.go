@@ -59,7 +59,7 @@ func newFoldRace(t *testing.T, rng *rand.Rand) *foldRace {
 		text.WriteString(strings.Repeat("x", rng.IntN(4)) + "\n")
 	}
 	bs := &bufferState{id: 1, buf: buffer.New(text.String())}
-	bs.state = command.New(bs.buf, input.NewParser(input.DefaultKeymap(Operations())))
+	bs.state = command.New(bs.buf, input.NewParser(input.DefaultKeymap(Operations())), commandOperations())
 	r := &foldRace{t: t, rng: rng, e: &Editor{bufs: []*bufferState{bs}}, bs: bs, naive: &fold.Table{}}
 	r.set("a", 0)
 	return r

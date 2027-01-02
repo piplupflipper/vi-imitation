@@ -39,10 +39,10 @@ const (
 //	[count]["x][count]{operator[count]{motion|text-object|operator の重ね押し}[char]|motion|action}
 //	q{reg}、q（記録中）、[count]@{reg}、[count]@@、[count].
 //
-// f、t、r の後と、TakesChar のオペレーターの対象の後には、文字の引数が 1 つ付く。
-// 囲みの操作（Binding.Surrounds が 0 でないもの。sa、sd、sr、is、as）には、囲みの文字が決まった数だけ付く。
+// 文字の引数を取る操作（Binding.Args）には、f、t、r なら文字が 1 つ、囲みの操作（sa、sd、sr、is、as）なら囲みの文字が決まった数だけ付く。
+// 付く位置は、オペレーターでは対象の後、ほかの操作ではキーの列の直後である。
 // 回数を 2 か所に書いた場合は積を回数にする（2d3w は 6 回）。
-// ただし SurroundsByCount の操作（sa）の前の回数は、囲みの文字の数で、対象の回数に掛けない（2sa3w([ は 3w を 2 回囲む。FR-487）。
+// ただし、囲みの文字を回数の数だけ取る操作（sa）の前の回数は、囲みの文字の数で、対象の回数に掛けない（2sa3w([ は 3w を 2 回囲む。FR-487）。
 //
 // あるキーの列が登録済みの操作であり、かつより長い登録の接頭辞でもある場合（y と、拡張機能の ys）、
 // 次のキーを待ってから決める。次のキーで長い登録に進めなければ、短い方に決めて、残りのキーを続けて解釈する。
@@ -397,11 +397,11 @@ const (
 func (p *Parser) apply(b Binding) []editcmd.Result {
 	p.endCount()
 	switch {
-	case b.Kind == BindTextObject: // 囲みの文字は対象に入れる。オペレーターの囲みの文字の数は変えない
-	case b.Surrounds == SurroundsByCount:
+	case b.Kind == BindTextObject, b.Args.Kind != editcmd.ArgSurround: // テキストオブジェクトの囲みの文字は対象に入れる。オペレーターの囲みの文字の数は変えない
+	case b.Args.ByCount:
 		p.surrounds, p.count = max(p.count, 1), 0
-	case b.Surrounds > 0:
-		p.surrounds = b.Surrounds
+	default:
+		p.surrounds = b.Args.N
 	}
 	switch b.Kind {
 	case BindOperator:
@@ -409,7 +409,7 @@ func (p *Parser) apply(b Binding) []editcmd.Result {
 		p.cmd.Operator = b.Ref
 		p.cmd.Mode = b.NextMode
 		p.opKeys = b.Keys
-		p.opTakesChar = b.TakesChar
+		p.opTakesChar = b.Args.Kind == editcmd.ArgChar
 		if p.visual {
 			return p.complete()
 		}
@@ -425,11 +425,12 @@ func (p *Parser) apply(b Binding) []editcmd.Result {
 			p.cmd.Kind = editcmd.KindMotion
 			p.cmd.Mode = b.NextMode
 		}
-		if b.TakesChar {
+		switch b.Args.Kind {
+		case editcmd.ArgNone:
+		case editcmd.ArgChar:
 			p.st, p.charFor = stChar, charTarget
 			return nil
-		}
-		if b.Surrounds != 0 {
+		case editcmd.ArgSurround:
 			p.st, p.charFor = stChar, charTargetSurround
 			return nil
 		}
@@ -438,7 +439,7 @@ func (p *Parser) apply(b Binding) []editcmd.Result {
 		p.cmd.Operator = editcmd.Ref{} // d の後の o と p（do と dp。match）は、オペレーターを捨てて操作にする
 		p.cmd.Action = b.Ref
 		p.cmd.Mode = b.NextMode
-		if b.TakesChar {
+		if b.Args.Kind == editcmd.ArgChar {
 			p.st, p.charFor = stChar, charCommand
 			return nil
 		}

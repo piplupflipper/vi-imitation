@@ -1,4 +1,4 @@
-package input
+package editor
 
 import (
 	"slices"
@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/input"
 )
 
 // lineLabels は、行を対象にするキーの登録 bs を「キー: 説明」の並びにする。
-func lineLabels(bs []Binding) []string {
+func lineLabels(bs []input.Binding) []string {
 	out := make([]string, 0, len(bs))
 	for _, b := range bs {
 		out = append(out, editcmd.KeysString(b.Keys)+": "+b.Description)
@@ -22,7 +23,7 @@ func lineLabels(bs []Binding) []string {
 //
 // req: FR-456
 func TestLineBindings(t *testing.T) {
-	active, overridden := DefaultKeymap(testOps).LineBindings()
+	active, overridden := input.DefaultKeymap(Operations()).LineBindings()
 	want := []string{
 		"dd: 行を消す", "cc: 行を消して入力する", "yy: 行をヤンクする",
 		"g~~: 行の大文字と小文字を入れ替える", "g~g~: 行の大文字と小文字を入れ替える",
@@ -38,13 +39,13 @@ func TestLineBindings(t *testing.T) {
 		t.Errorf("overridden = %q", lineLabels(overridden))
 	}
 	for _, b := range active {
-		if b.Modes != MapNormal || b.Kind != BindOperator {
+		if b.Modes != input.MapNormal || b.Kind != input.BindOperator {
 			t.Errorf("%s: modes %04b, kind %v", editcmd.KeysString(b.Keys), b.Modes, b.Kind)
 		}
 	}
 	// ノーマルモードのオペレーターには、どれも行を対象にするときの説明文を書く。
-	for _, b := range DefaultKeymap(testOps).Bindings() {
-		if b.Kind == BindOperator && b.Modes&MapNormal != 0 && b.LineDescription == "" {
+	for _, b := range input.DefaultKeymap(Operations()).Bindings() {
+		if b.Kind == input.BindOperator && b.Modes&input.MapNormal != 0 && b.LineDescription == "" {
 			t.Errorf("%s (%s) has no LineDescription", editcmd.KeysString(b.Keys), b.Ref.ID)
 		}
 	}
@@ -54,19 +55,19 @@ func TestLineBindings(t *testing.T) {
 //
 // req: FR-456
 func TestLineBindingsUserAndExtension(t *testing.T) {
-	km := DefaultKeymap(testOps)
-	for _, b := range []Binding{
-		{Kind: BindOperator, Keys: editcmd.MustParseKeys("ys"), Ref: editcmd.Ref{ID: "x.wrap", Extension: "x"}, Description: "包む"},
-		{Kind: BindOperator, Keys: editcmd.MustParseKeys("gz"), Ref: editcmd.Ref{ID: "x.zap", Extension: "x"}},
+	km := input.DefaultKeymap(Operations())
+	for _, b := range []input.Binding{
+		{Kind: input.BindOperator, Keys: editcmd.MustParseKeys("ys"), Ref: editcmd.Ref{ID: "x.wrap", Extension: "x"}, Description: "包む"},
+		{Kind: input.BindOperator, Keys: editcmd.MustParseKeys("gz"), Ref: editcmd.Ref{ID: "x.zap", Extension: "x"}},
 		// yy の後にさらに長い登録（y の後の yz）を待つときも、次のキーか時間切れで行を対象にするので、yy は残る。
-		{Kind: BindTextObject, Keys: editcmd.MustParseKeys("yz"), Ref: editcmd.Ref{ID: "x.obj", Extension: "x"}},
+		{Kind: input.BindTextObject, Keys: editcmd.MustParseKeys("yz"), Ref: editcmd.Ref{ID: "x.obj", Extension: "x"}},
 	} {
 		if err := km.Bind(b); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for keys, id := range map[string]string{"X": "delete", "c": "undo", "dd": "redo"} {
-		b, err := UserBinding(testOps, MapNormal, editcmd.MustParseKeys(keys), id)
+		b, err := input.UserBinding(Operations(), input.MapNormal, editcmd.MustParseKeys(keys), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,11 +98,11 @@ func TestLineBindingsUserAndExtension(t *testing.T) {
 }
 
 // overrideAll は、既定のキーマップに、設定の keymap の normal の割り当て（キーから操作の ID）を登録したものを返す。
-func overrideAll(t *testing.T, actions map[string]string) *Keymap {
+func overrideAll(t *testing.T, actions map[string]string) *input.Keymap {
 	t.Helper()
-	km := DefaultKeymap(testOps)
+	km := input.DefaultKeymap(Operations())
 	for keys, id := range actions {
-		b, err := UserBinding(testOps, MapNormal, editcmd.MustParseKeys(keys), id)
+		b, err := input.UserBinding(Operations(), input.MapNormal, editcmd.MustParseKeys(keys), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +118,7 @@ func overrideAll(t *testing.T, actions map[string]string) *Keymap {
 //
 // req: FR-456
 func TestLineBindingsSameAction(t *testing.T) {
-	origins := func(bs []Binding) map[string]string {
+	origins := func(bs []input.Binding) map[string]string {
 		out := map[string]string{}
 		for _, b := range bs {
 			from := "本体"
@@ -151,7 +152,7 @@ func TestLineBindingsSameAction(t *testing.T) {
 //
 // req: FR-456
 func TestSplitOperator(t *testing.T) {
-	km := DefaultKeymap(testOps)
+	km := input.DefaultKeymap(Operations())
 	for keys, want := range map[string][2]string{
 		"ciw": {"c", "iw"}, "d$": {"d", "$"}, "dgg": {"d", "gg"}, "gUiw": {"gU", "iw"}, "yap": {"y", "ap"}, "gqip": {"gq", "ip"}, "gcgc": {"gc", "gc"},
 		"df": {"d", "f"}, "dfx": {"d", "f"}, "saiw": {"sa", "iw"}, `saiw"`: {"sa", "iw"}, `saf,"`: {"sa", "f"},

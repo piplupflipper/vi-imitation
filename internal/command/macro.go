@@ -397,7 +397,7 @@ func (s *State) endPlayGroup() {
 // recordDot は、実行した値を、ドットリピートの対象であれば記録する（FR-06）。
 // インサートモードへ移る値は、インサートモードを抜けるときに finishInsert が記録する。
 func (s *State) recordDot(cmd editcmd.Command) {
-	if cmd.Mode == editcmd.ModeInsert || !repeatable(cmd) {
+	if cmd.Mode == editcmd.ModeInsert || !s.repeatable(cmd) {
 		return
 	}
 	c := cmd
@@ -418,18 +418,21 @@ func (s *State) recordDot(cmd editcmd.Command) {
 // ヤンクと同じく記録しない。
 //
 // req: FR-06
-func repeatable(cmd editcmd.Command) bool {
+func (s *State) repeatable(cmd editcmd.Command) bool {
 	switch cmd.Kind {
 	case editcmd.KindOperator:
 		if cmd.Operator.Provider() && strings.HasPrefix(cmd.Operator.ID, "debug.") {
 			return false
+		}
+		if op, ok := s.ops.lookup(cmd.Operator); ok {
+			return op.Traits.Repeats
 		}
 		return !isYank(cmd.Operator)
 	case editcmd.KindAction:
 		if cmd.Action.Provider() {
 			return false
 		}
-		if op, ok := lookupOperation(cmd.Action); ok {
+		if op, ok := s.ops.lookup(cmd.Action); ok {
 			return op.Traits.Repeats
 		}
 		return !cmd.Action.Builtin() || repeatableActions[cmd.Action.ID]

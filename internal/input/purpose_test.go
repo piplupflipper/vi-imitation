@@ -1,6 +1,9 @@
 package input
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // 本体の操作の表のどの行の操作と、Parser が先に読むどのキーも、用途の分類（purposes）にちょうど 1 回ある。
 // 操作の表に行を足したら、purposes にも ID を書く。表に無い ID は、打ち間違いか、消した操作の消し忘れである。
@@ -8,8 +11,13 @@ import "testing"
 // req: FR-463
 func TestPurposes(t *testing.T) {
 	known := map[string]bool{}
-	for _, a := range Actions(testOps) {
-		known[a.ID] = true
+	for _, tb := range builtinTables {
+		for _, s := range tb.specs {
+			known[s.id] = true
+		}
+	}
+	for _, s := range slices.Concat(providerKeys, previewKeys, viewChildKeys) {
+		known[s.id] = true
 	}
 	for _, k := range ParserKeys() {
 		known[k.Keys] = true

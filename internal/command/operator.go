@@ -50,20 +50,17 @@ type opOptions struct {
 // operatorFunc は、本体のオペレーター 1 つの実装である。
 type operatorFunc func(s *State, cmd editcmd.Command, rg region, o opOptions) error
 
-// operators は、本体のオペレーターの表である。キーは input の表の ID である。
-// 一覧は issue #9 の案で、裁定で増減しうるので、行の足し引きで済むようにしておく。
+// operators は、本体のオペレーターのうち、操作の表（operatorRows）に移していないものの実装の表である。キーは input の表の ID である。
 //
 // req: FR-02
 var operators = map[string]operatorFunc{
-	"delete":       opDelete,
-	"change":       opChange,
-	"yank":         opYank,
-	"indent":       opShift(1),
-	"dedent":       opShift(-1),
-	"toggle-case":  opCase(toggleCase),
-	"lowercase":    opCase(unicode.ToLower),
-	"uppercase":    opCase(unicode.ToUpper),
-	"surround-add": opSurroundAdd,
+	"change":      opChange,
+	"yank":        opYank,
+	"indent":      opShift(1),
+	"dedent":      opShift(-1),
+	"toggle-case": opCase(toggleCase),
+	"lowercase":   opCase(unicode.ToLower),
+	"uppercase":   opCase(unicode.ToUpper),
 	// ビジュアルモードの sd と sr（FR-484。surround.go）。
 	"surround-delete-edges":  opSurroundDeleteEdges,
 	"surround-replace-edges": opSurroundReplaceEdges,
@@ -186,8 +183,11 @@ func (s *State) runOperator(cmd editcmd.Command, sp target.Span, rg region, o op
 	if !cmd.Operator.Builtin() {
 		return s.extOperator(cmd, sp)
 	}
-	f, ok := operators[cmd.Operator.ID]
-	if !ok {
+	f := operators[cmd.Operator.ID]
+	if op, ok := s.ops.lookup(cmd.Operator); ok {
+		f = op.impl.operator
+	}
+	if f == nil {
 		return failf("unknown operator %q", cmd.Operator.ID)
 	}
 	return f(s, cmd, rg, o)

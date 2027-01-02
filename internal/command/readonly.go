@@ -60,8 +60,8 @@ var keepsTextActions = map[string]bool{
 // 実行の前に buffer.ErrReadOnly を返す（FR-85）。
 //
 // 断るのは、Vim 9.1 で 'modifiable' を切ったときに E21 になる操作に当たるものである。
-// 本体のオペレーターは y 以外、本体の操作は性質 Edits が EditsText のもの（操作の表に移していない操作は keepsTextActions に無いもの）、
-// 対象が再生ではない変更のドットリピート（.）を断る。
+// 本体のオペレーターと操作は、性質 Edits が EditsText のもの（操作の表に移していないものでは、y 以外のオペレーターと、
+// keepsTextActions に無い操作）、ほかに、対象が再生ではない変更のドットリピート（.）を断る。
 // 実行の前に断るので、d や x がレジスターを書き換えることも無い（Vim と同じ）。
 // 拡張機能のオペレーターと操作は、テキストを変えるかを本体が知らないので、インサートモードへ移るもの（宣言の mode が insert）だけを断り、
 // それ以外は問い合わせて、返ったトランザクションを buffer.Buffer.Apply が断る。
@@ -71,7 +71,7 @@ var keepsTextActions = map[string]bool{
 //
 // req: FR-57, FR-85
 func (s *State) checkReadOnly(cmd editcmd.Command) error {
-	if !s.buf.ReadOnly() || !changesText(cmd) {
+	if !s.buf.ReadOnly() || !s.changesText(cmd) {
 		return nil
 	}
 	if cmd.Kind == editcmd.KindRepeat && s.dot != nil && s.dot.Kind == editcmd.KindPlay {
@@ -82,18 +82,21 @@ func (s *State) checkReadOnly(cmd editcmd.Command) error {
 
 // changesText は、cmd がテキストを変えうる操作か、インサートモードへ移る操作かを返す。
 // ドットリピート（.）は、対象を見ずに変えうるものとして扱う（対象が再生のときの例外は checkReadOnly が見る）。
-func changesText(cmd editcmd.Command) bool {
+func (s *State) changesText(cmd editcmd.Command) bool {
 	switch cmd.Kind {
 	case editcmd.KindOperator:
 		if !cmd.Operator.Builtin() {
 			return cmd.Mode == editcmd.ModeInsert
+		}
+		if op, ok := s.ops.lookup(cmd.Operator); ok {
+			return op.Traits.Edits != editcmd.EditsNone
 		}
 		return !isYank(cmd.Operator)
 	case editcmd.KindAction:
 		if !cmd.Action.Builtin() {
 			return cmd.Mode == editcmd.ModeInsert
 		}
-		if op, ok := lookupOperation(cmd.Action); ok {
+		if op, ok := s.ops.lookup(cmd.Action); ok {
 			return op.Traits.Edits != editcmd.EditsNone
 		}
 		return !keepsTextActions[cmd.Action.ID]

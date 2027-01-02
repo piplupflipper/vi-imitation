@@ -1,6 +1,7 @@
 package command
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -154,54 +155,73 @@ func (s *State) insertKey(k editcmd.Key) {
 		s.keymapCommand(ref.ID)
 		return
 	}
-	if !ok || !ref.Builtin() {
-		// 拡張機能の操作は、インサートモードには登録されない（internal/editor の buildKeymap は既定のモードで登録する）。
+	if !ok {
 		return
 	}
-	if f, ok := insertActions[ref.ID]; ok {
-		f(s)
+	// 拡張機能の操作は、インサートモードには登録されない（internal/editor の buildKeymap は既定のモードで登録する）。
+	s.runInsert(ref)
+}
+
+// insertFunc は、インサートモードの操作 1 つの実装である。失敗は結果（State.fail）に入れる。
+// 本文を変える操作は、入力の記録に積む insertInput を通す（insertTyped）。
+type insertFunc func(s *State)
+
+// insertTyped は、本文を変えるインサートモードの操作の実装を返す。種類 op の入力を、文字と同じ入力の記録（insertState.text）に積んで行う
+// （insertInput）。このため、アンドゥの単位、ドットリピート、回数による繰り返し（3i）、カーソルキーで区切った後の入力の始め直し
+// （resumeInsert）は、どの操作でも文字の入力と同じ扱いになる。
+//
+// req: FR-127, FR-128
+func insertTyped(op editcmd.InsertOp) insertFunc {
+	return func(s *State) { s.insertInput(editcmd.InsertInput{Op: op}) }
+}
+
+// insertActions は、インサートモードの操作のうち、操作の表（insertRows）に移していないものの、ID から実装への対応である（FR-127）。
+//
+// req: FR-127, FR-128
+var insertActions = map[string]insertFunc{
+	"insert.left":                 func(s *State) { s.insertMove(editcmd.CodeLeft) },
+	"insert.right":                func(s *State) { s.insertMove(editcmd.CodeRight) },
+	"insert.up":                   func(s *State) { s.insertMove(editcmd.CodeUp) },
+	"insert.down":                 func(s *State) { s.insertMove(editcmd.CodeDown) },
+	"insert.line-start":           func(s *State) { s.insertMove(editcmd.CodeHome) },
+	"insert.line-end":             func(s *State) { s.insertMove(editcmd.CodeEnd) },
+	"insert.page-up":              func(s *State) { s.insertMove(editcmd.CodePageUp) },
+	"insert.page-down":            func(s *State) { s.insertMove(editcmd.CodePageDown) },
+	"insert.delete-prev-char":     insertTyped(editcmd.InsertDeletePrev),
+	"insert.delete-prev-word":     insertTyped(editcmd.InsertDeletePrevWord),
+	"insert.delete-to-line-start": insertTyped(editcmd.InsertDeleteToLineStart),
+}
+
+// runInsert は、インサートモードの操作 ref を実行する。インサートモードの実装の無い操作では何もしない。
+//
+// req: FR-127
+func (s *State) runInsert(ref editcmd.Ref) {
+	op, ok := s.ops.lookup(ref)
+	switch {
+	case ok && op.impl.insert != nil:
+		op.impl.insert(s)
+	case !ok && ref.Builtin() && insertActions[ref.ID] != nil:
+		insertActions[ref.ID](s)
 	}
 }
 
-// insertActions は、インサートモードの操作の ID（internal/input の builtinInsert の表）から実装への対応である（FR-127）。
-// 移動は insertMove、削除は insertInput に削除の種類（editcmd.InsertDeletePrev など）を渡す。
-// 削除は文字と同じ入力の記録（insertState.text）に、文字と別の種類として入れるので、アンドゥの単位、ドットリピート、
-// 回数による繰り返し（3i）、カーソルキーで区切った後の入力の始め直し（resumeInsert）は、5 つの削除で同じ扱いになる。
-//
-// req: FR-127, FR-128
-var insertActions = map[string]func(*State){
-	"insert.left":               func(s *State) { s.insertMove(editcmd.CodeLeft) },
-	"insert.right":              func(s *State) { s.insertMove(editcmd.CodeRight) },
-	"insert.up":                 func(s *State) { s.insertMove(editcmd.CodeUp) },
-	"insert.down":               func(s *State) { s.insertMove(editcmd.CodeDown) },
-	"insert.line-start":         func(s *State) { s.insertMove(editcmd.CodeHome) },
-	"insert.line-end":           func(s *State) { s.insertMove(editcmd.CodeEnd) },
-	"insert.page-up":            func(s *State) { s.insertMove(editcmd.CodePageUp) },
-	"insert.page-down":          func(s *State) { s.insertMove(editcmd.CodePageDown) },
-	"insert.delete-prev-char":   func(s *State) { s.insertInput(editcmd.InsertInput{Op: editcmd.InsertDeletePrev}) },
-	"insert.delete-char":        func(s *State) { s.insertInput(editcmd.InsertInput{Op: editcmd.InsertDeleteChar}) },
-	"insert.delete-to-line-end": func(s *State) { s.insertInput(editcmd.InsertInput{Op: editcmd.InsertDeleteToLineEnd}) },
-	"insert.delete-prev-word":   func(s *State) { s.insertInput(editcmd.InsertInput{Op: editcmd.InsertDeletePrevWord}) },
-	"insert.delete-to-line-start": func(s *State) {
-		s.insertInput(editcmd.InsertInput{Op: editcmd.InsertDeleteToLineStart})
-	},
-}
-
-// RunInsertAction は、インサートモードの操作 id（insertActions）を、キーの割り当てによらずに実行する。
+// RunInsertAction は、インサートモードの操作 id を、キーの割り当てによらずに実行する（runInsert）。
 // KeyHook の中から呼び、KeyHook は done を true で返す。変更は、キーで実行したときと同じく、処理中のキーの Result に入る。
 // インサートモードでないときと、id の操作が無いときは何もしない。
 func (s *State) RunInsertAction(id string) {
-	if f, ok := insertActions[id]; ok && s.mode == ModeInsert {
-		f(s)
+	if s.mode == ModeInsert {
+		s.runInsert(editcmd.Ref{ID: id})
 	}
 }
 
-// InsertActionIDs は、実装のあるインサートモードの操作の ID を返す（順は決まらない）。
-// internal/editor のテストが、internal/input の操作の表と照合する（同じ層のパッケージどうしはテストからも import しないため）。
-func InsertActionIDs() []string {
-	ids := make([]string, 0, len(insertActions))
-	for id := range insertActions {
-		ids = append(ids, id)
+// InsertActionIDs は、実装のあるインサートモードの操作の ID を返す（順は決まらない）。操作の表 o にあるものと、移していないものを合わせる。
+// internal/editor のテストが、internal/input の既定のキーの表と照合する。
+func (o *Operations) InsertActionIDs() []string {
+	ids := slices.Collect(maps.Keys(insertActions))
+	for id, op := range o.rows {
+		if op.impl.insert != nil {
+			ids = append(ids, id)
+		}
 	}
 	return ids
 }

@@ -214,7 +214,8 @@ const (
 	// 呼べるのは、本文もカーソルも変えず、失敗しない操作だけである。
 	// State が操作を実行するのは、Execute が行の全体（"|" の後ろを含む）を処理した後で、操作が失敗しても後ろの動作を続けるためである。
 	// 本文を変える操作を呼ぶと、:w|<操作> では保存の成否が分かる前に本文が変わり、:<操作>|d では :d が先に本文を変える。
-	// 本文を変えないことは、internal/command が表を作るときに確かめる。カーソルを変えないことと失敗しないことは、行を足す人が確かめる。
+	// 本文を変えないことは、internal/command が、表を作るときと、操作を実行する前に確かめる。カーソルを変えないことと失敗しないことは、
+	// 行を足す人が確かめる。
 	ActionOperation
 )
 
@@ -711,7 +712,7 @@ func (c *execCtx) runOne(src string, base int) (next string, nextPos int, more b
 			inv.next, inv.nextPos, inv.hasNext = s.rest()[n:], s.pos()+n, true
 		}
 	}
-	if err := cmd.run(c, &inv); err != nil {
+	if err := cmd.exec(c, &inv); err != nil {
 		return "", 0, false, err
 	}
 	return inv.next, inv.nextPos, inv.hasNext, nil

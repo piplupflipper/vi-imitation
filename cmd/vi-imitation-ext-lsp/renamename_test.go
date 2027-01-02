@@ -23,11 +23,11 @@ func (q *renameQuery) Action(_ editcmd.Ref, b *buffer.Buffer, a editorcmd.Action
 }
 
 // typeRename は、line の at にカーソルを置いて <leader>ln を打ち、コマンドラインに入った名前 name を返す。
-// 続けて <CR> を打ち、問い合わせで渡る新しい名前とカーソルの位置を返す。km は本体の既定のキーマップである。
-func typeRename(t *testing.T, km *input.Keymap, line string, at int) (name string, query editorcmd.ActionQuery) {
+// 続けて <CR> を打ち、問い合わせで渡る新しい名前とカーソルの位置を返す。ops は本体の操作の表、km は本体の既定のキーマップである。
+func typeRename(t *testing.T, ops *editorcmd.Operations, km *input.Keymap, line string, at int) (name string, query editorcmd.ActionQuery) {
 	t.Helper()
 	q := &renameQuery{}
-	s := editorcmd.New(buffer.New(line+"\n"), input.NewParser(km))
+	s := editorcmd.New(buffer.New(line+"\n"), input.NewParser(km), ops)
 	s.Extensions = q
 	s.Ex.ExtCommand = func(id string) (string, bool) { return "lsp", id == "rename" }
 	s.SetCursor(buffer.Position{Byte: at})
@@ -59,15 +59,15 @@ func typeRename(t *testing.T, km *input.Keymap, line string, at int) (name strin
 //
 // req: FR-520
 func TestRenameUnchangedName(t *testing.T) {
-	ops, err := editcmd.NewTable(editorcmd.Operations()...)
+	ops, err := editorcmd.NewOperations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	km := input.DefaultKeymap(ops)
+	km := input.DefaultKeymap(ops.Table())
 	check := func(line string) {
 		t.Helper()
 		for at, r := range line {
-			name, q := typeRename(t, km, line, at)
+			name, q := typeRename(t, ops, km, line, at)
 			cur := q.Cursor.Byte // 結合文字の途中を指した位置は、State が文字の先頭へ寄せることがある
 			if cur == at && name == "" && (r == '_' || wordAt(string(r), 0) != "") {
 				t.Errorf("%q の %d（%q）: 識別子の上なのに名前が入らない", line, at, r)

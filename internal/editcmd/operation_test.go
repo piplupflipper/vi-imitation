@@ -1,6 +1,7 @@
 package editcmd
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -44,9 +45,43 @@ func TestTable(t *testing.T) {
 		{change(func(op *Operation) { op.ID, op.Traits = "c", Traits{} }), "edits not specified"},
 		{change(func(op *Operation) { op.ID, op.Traits.Edits = "c", EditsText+1 }), "edits not specified"},
 		{change(func(op *Operation) { op.ID, op.Traits.Edits = "c", EditsNone }), "repeats without edits"},
+		{change(func(op *Operation) { op.ID, op.NextMode = "c", ModeInsert }), "recorded instead"},
+		{change(func(op *Operation) { op.ID, op.Modes = "c", MapInsert }), "recorded instead"},
+		{change(func(op *Operation) { op.ID, op.NextMode, op.Traits = "c", ModeInsert, Traits{Edits: EditsNone} }), "insert mode without edits"},
+		{change(func(op *Operation) { op.ID, op.Kind = "c", OpOperator }), "line description"},
+		{change(func(op *Operation) { op.ID, op.LineDescription = "c", "行" }), "line description"},
+		{change(func(op *Operation) { op.ID, op.Args = "c", CharArgs{Kind: ArgChar, N: 2} }), "invalid character arguments"},
 	} {
 		if _, err := NewTable(a, tt.op); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("NewTable(a, %+v): err = %v, want %q", tt.op, err, tt.want)
+		}
+	}
+}
+
+// 文字の引数の取り方は、操作の種類ごとに、値に入れる場所のあるものだけを使える。
+func TestCharArgsCheck(t *testing.T) {
+	all := []OperationKind{OpMotion, OpOperator, OpTextObject, OpAction}
+	for _, tt := range []struct {
+		args CharArgs
+		ok   []OperationKind
+	}{
+		{CharArgs{}, all},
+		{OneChar(), all},
+		{Surrounds(1), []OperationKind{OpOperator, OpTextObject, OpAction}},
+		{Surrounds(2), []OperationKind{OpOperator, OpAction}},
+		{SurroundsByCount(), []OperationKind{OpOperator, OpAction}},
+		{CharArgs{N: 1}, nil},
+		{CharArgs{Kind: ArgChar}, nil},
+		{CharArgs{Kind: ArgChar, ByCount: true}, nil},
+		{Surrounds(0), nil},
+		{Surrounds(-1), nil},
+		{CharArgs{Kind: ArgSurround, N: 1, ByCount: true}, nil},
+		{CharArgs{Kind: ArgSurround + 1, N: 1}, nil},
+	} {
+		for _, kind := range all {
+			if err := tt.args.Check(kind); (err == nil) != slices.Contains(tt.ok, kind) {
+				t.Errorf("%+v.Check(%v) = %v", tt.args, kind, err)
+			}
 		}
 	}
 }

@@ -10,39 +10,41 @@ import (
 
 // spec は、本体の操作の表の 1 行で、既定のキーと操作の対応を表す。
 //
-// inTable が真の行は、宣言（種類、割り当てられるモード、説明文など）が操作の表（editcmd.Table）にある操作を指す。keys と id と、要れば modes だけを書く。
+// inTable が真の行は、宣言（種類、割り当てられるモード、説明文など）が操作の表（editcmd.Table）にある操作を指す。keys と id と、要れば modes と
+// desc だけを書く。
 // 偽の行は、まだ操作の表に移していない操作で、残りの項目に宣言を書く。どちらの行も resolve で読む。
 type spec struct {
-	keys string // editcmd.ParseKeysLeader の表記。<Leader> を含んでよい（builtinKeymap）
+	keys string // editcmd.ParseKeysLeader の表記。<Leader> を含んでよい（tableKeymap）
 	id   string
 	// inTable は、操作の宣言が操作の表にあることを表す。
-	inTable   bool
-	takesChar bool
-	// surrounds は、囲みの文字を取る数である（Binding.Surrounds）。
-	surrounds int
-	next      editcmd.Mode // 実行の後のモード
+	inTable bool
+	args    editcmd.CharArgs
+	next    editcmd.Mode // 実行の後のモード
 	// modes は、このキーが働くモードである。0 なら、inTable の行では操作の宣言のモード、ほかの行では種類ごとの既定（defaultModes）である。
 	// 操作を割り当てられるモードの一部だけで働くキー（ノーマルモードでは別の操作のキーである、ビジュアルモードの x など）に書く。
 	modes MapMode
 	// desc は、キーの一覧（FR-90）に出す説明文である（Binding.Description）。
+	// inTable の行では、省くと宣言の説明文になる。宣言と違う説明文を出すキー（ビジュアルモードの x の「選択を消す」など）だけに書く。
 	desc string
 	// line は、オペレーターを重ねて行を対象にするキー（dd）の説明文である（Binding.LineDescription）。
 	// ノーマルモードのオペレーターの行にはどれも書く（テストが確かめる）。
 	line string
 }
 
-// resolvedSpec は、宣言の項目を埋めた行である（spec.resolve）。modes は、このキーが働くモードである。
+// resolvedSpec は、操作の宣言を引いた行である（spec.resolve）。
 type resolvedSpec struct {
-	spec
-	kind BindingKind
-	// assignable は、この行から分かる、操作を割り当てられるモードである。
-	// 操作の表に移していない操作では、行のモードと同じで、操作の全部のモードは同じ ID の行を合わせたものになる（Actions）。
-	assignable MapMode
+	keys string
+	// modes は、このキーが働くモード、desc は、このキーの説明文である。
+	modes MapMode
+	desc  string
+	// op は、操作の宣言である。操作の表に移していない操作では、行に書いた宣言から作るので、Modes はこの行のモードだけになる
+	// （操作の全部のモードは、同じ ID の行を合わせたものになる。Actions）。性質（Traits）は入らない。
+	op editcmd.Operation
 }
 
-// resolve は、行 s の宣言の項目を埋める。inTable の行では操作の表 ops の宣言を、ほかの行では行に書いた宣言と、行のある表の種類 kind を使う。
+// resolve は、行 s の操作の宣言を引く。inTable の行では操作の表 ops の宣言を、ほかの行では行に書いた宣言と、行のある表の種類 kind を使う。
 // 次の行は、表を書いたプログラムの誤りなので panic する。
-//   - inTable の行で、宣言が ops に無いか、行にも宣言が書いてあるか、modes が宣言のモードに含まれない
+//   - inTable の行で、宣言が ops に無いか、行にも宣言（宣言と同じ説明文を含む）が書いてあるか、modes が宣言のモードに含まれない
 //   - inTable でない行で、宣言が ops にもある
 func (s spec) resolve(kind BindingKind, ops *editcmd.Table) resolvedSpec {
 	op, ok := ops.Get(s.id)
@@ -53,20 +55,39 @@ func (s spec) resolve(kind BindingKind, ops *editcmd.Table) resolvedSpec {
 		if s.modes == 0 {
 			s.modes = defaultModes[kind]
 		}
-		return resolvedSpec{spec: s, kind: kind, assignable: s.modes}
+		return resolvedSpec{keys: s.keys, modes: s.modes, desc: s.desc, op: editcmd.Operation{
+			ID: s.id, Kind: kind, Modes: s.modes, Description: s.desc, LineDescription: s.line, Args: s.args, NextMode: s.next,
+		}}
 	}
 	switch {
 	case !ok:
 		panic(fmt.Sprintf("既定のキー %q の操作 %s の宣言が、操作の表に無い", s.keys, s.id))
-	case s != spec{keys: s.keys, id: s.id, inTable: true, modes: s.modes}:
+	case s != spec{keys: s.keys, id: s.id, inTable: true, modes: s.modes, desc: s.desc} || s.desc == op.Description:
 		panic(fmt.Sprintf("操作 %s の宣言が、操作の表と既定のキーの表の両方にある", s.id))
 	case s.modes&^op.Modes != 0:
 		panic(fmt.Sprintf("既定のキー %q のモード（%04b）が、操作 %s を割り当てられるモード（%04b）に含まれない", s.keys, s.modes, s.id, op.Modes))
-	case s.modes == 0:
-		s.modes = op.Modes
 	}
-	s.takesChar, s.desc = op.TakesChar, op.Description
-	return resolvedSpec{spec: s, kind: op.Kind, assignable: op.Modes}
+	r := resolvedSpec{keys: s.keys, modes: s.modes, desc: s.desc, op: op}
+	if r.modes == 0 {
+		r.modes = op.Modes
+	}
+	if r.desc == "" {
+		r.desc = op.Description
+	}
+	return r
+}
+
+// binding は、行をキーの列 keys の登録にする。行を対象にするキー（dd）はノーマルモードだけにあるので、その説明文は、
+// ノーマルモードで働くキーだけに入れる。
+func (r resolvedSpec) binding(keys []editcmd.Key) Binding {
+	b := Binding{
+		Kind: r.op.Kind, Modes: r.modes, Keys: keys, Ref: editcmd.Ref{ID: r.op.ID},
+		Args: r.op.Args, NextMode: r.op.NextMode, Description: r.desc,
+	}
+	if r.modes&MapNormal != 0 {
+		b.LineDescription = r.op.LineDescription
+	}
+	return b
 }
 
 // 本体の操作の一覧。
@@ -110,10 +131,10 @@ var (
 		{keys: "$", id: "line-end", desc: "行の末尾へ"},
 		{keys: "gg", id: "file-start", desc: "最初の行へ（回数があればその行へ）"},
 		{keys: "G", id: "file-end", desc: "最後の行へ（回数があればその行へ）"},
-		{keys: "f", id: "find-forward", takesChar: true, desc: "行の中で右の {文字} へ"},
-		{keys: "F", id: "find-backward", takesChar: true, desc: "行の中で左の {文字} へ"},
-		{keys: "t", id: "till-forward", takesChar: true, desc: "行の中で右の {文字} の手前へ"},
-		{keys: "T", id: "till-backward", takesChar: true, desc: "行の中で左の {文字} の手前へ"},
+		{keys: "f", id: "find-forward", args: editcmd.OneChar(), desc: "行の中で右の {文字} へ"},
+		{keys: "F", id: "find-backward", args: editcmd.OneChar(), desc: "行の中で左の {文字} へ"},
+		{keys: "t", id: "till-forward", args: editcmd.OneChar(), desc: "行の中で右の {文字} の手前へ"},
+		{keys: "T", id: "till-backward", args: editcmd.OneChar(), desc: "行の中で左の {文字} の手前へ"},
 		{keys: ";", id: "find-repeat", desc: "直前の f、F、t、T を繰り返す"},
 		{keys: ",", id: "find-repeat-reverse", desc: "直前の f、F、t、T を逆向きに繰り返す"},
 		{keys: "%", id: "match-pair", desc: "対応する括弧へ"},
@@ -136,7 +157,7 @@ var (
 	}
 
 	builtinOperators = []spec{
-		{keys: "d", id: "delete", desc: "消す", line: "行を消す"},
+		{keys: "d", id: "delete", inTable: true},
 		{keys: "c", id: "change", next: editcmd.ModeInsert, desc: "消して入力する", line: "行を消して入力する"},
 		{keys: "y", id: "yank", desc: "ヤンクする", line: "行をヤンクする"},
 		{keys: "g~", id: "toggle-case", desc: "大文字と小文字を入れ替える", line: "行の大文字と小文字を入れ替える"},
@@ -152,19 +173,19 @@ var (
 		// 囲みを足す（vim-sandwich の sa。FR-73、FR-484、基本設計 4.8）。対象の後に囲みの文字を、sa の前の回数の数だけ取る（FR-487）。
 		// ビジュアルモードの s は、囲みの操作の接頭辞にした（要件定義 1.1）。選択を消して入力する操作は c にある。
 		// req: FR-484, FR-487
-		{keys: "sa", id: "surround-add", surrounds: SurroundsByCount, modes: MapNormal | MapVisual, desc: "対象を {文字} で囲む（sa{対象}{文字}）", line: "行を、続けて打つ {文字} で囲む"},
+		{keys: "sa", id: "surround-add", inTable: true},
 		// ビジュアルモードの sd と sr は、選択の両端にある囲みを対象にする（FR-484）。カーソルを含む囲みを探すノーマルモードの sd と sr
 		// （操作の表）とは対象の決め方と取る文字の数が違うので、ID を分ける。
 		// req: FR-484
 		{keys: "sd", id: "surround-delete-edges", modes: MapVisual, desc: "選択の両端の囲みを消す"},
-		{keys: "sr", id: "surround-replace-edges", surrounds: SurroundsByCount, modes: MapVisual, desc: "選択の両端の囲みを {文字} の囲みに替える（sr{文字}）"},
+		{keys: "sr", id: "surround-replace-edges", args: editcmd.SurroundsByCount(), modes: MapVisual, desc: "選択の両端の囲みを {文字} の囲みに替える（sr{文字}）"},
 		// > と < は、ビジュアルモードだけのオペレーターである。ノーマルモードの > と < は、モーションを待たずに
 		// 行をずらす操作（操作の表の indent-line と dedent-line。FR-76、要件定義 1.1）にする。
 		{keys: ">", id: "indent", modes: MapVisual, desc: "選んだ行を右へずらす（選択は残す）"},
 		{keys: "<", id: "dedent", modes: MapVisual, desc: "選んだ行を左へずらす（選択は残す）"},
 		// ビジュアルモードだけの別名。x は d に当たる。~、u、U は選択の大文字と小文字を変える。
 		// Vim の v_s（c と同じ）は、囲みの操作の接頭辞にしたので無い。
-		{keys: "x", id: "delete", modes: MapVisual, desc: "選択を消す"},
+		{keys: "x", id: "delete", inTable: true, modes: MapVisual, desc: "選択を消す"},
 		{keys: "~", id: "toggle-case", modes: MapVisual, desc: "選択の大文字と小文字を入れ替える"},
 		{keys: "u", id: "lowercase", modes: MapVisual, desc: "選択を小文字にする"},
 		{keys: "U", id: "uppercase", modes: MapVisual, desc: "選択を大文字にする"},
@@ -217,8 +238,8 @@ var (
 		// req: FR-486
 		{keys: "ib", id: "inner-surround-auto", desc: "最も近い囲み（括弧、引用符、タグ）の中"},
 		{keys: "ab", id: "a-surround-auto", desc: "最も近い囲み（括弧、引用符、タグ）の全体"},
-		{keys: "is", id: "inner-surround", surrounds: 1, desc: "{文字} の囲みの中"},
-		{keys: "as", id: "a-surround", surrounds: 1, desc: "{文字} の囲みの全体"},
+		{keys: "is", id: "inner-surround", args: editcmd.Surrounds(1), desc: "{文字} の囲みの中"},
+		{keys: "as", id: "a-surround", args: editcmd.Surrounds(1), desc: "{文字} の囲みの全体"},
 		{keys: "ip", id: "inner-paragraph", desc: "段落"},
 		{keys: "ap", id: "a-paragraph", desc: "段落と後ろの空行"},
 		// カーソルの行を含む、続くコメントの行（Neovim 0.12.5 のオペレーターの後の gc。FR-169）。
@@ -256,11 +277,11 @@ var (
 		// 囲みを消す（sd{文字}）と替える（sr{前の文字}{後の文字}）。vim-sandwich の sd と sr に当たる（FR-74、FR-75、基本設計 4.8）。
 		// sdb と srb は、囲みの文字を指定せずに、最も近い囲みを対象にする（FR-485）。sd と sr の後の b も同じ意味にしてある
 		// （internal/command の surroundReady）ので、sd の後に時間を置いて b を打っても、設定で sd を別のキーに割り当てても、同じになる。
-		{keys: "sd", id: "surround-delete", surrounds: 1, desc: "{文字} の囲みを消す（sd{文字}）"},
-		{keys: "sr", id: "surround-replace", surrounds: 2, desc: "囲みを替える（sr{前の文字}{後の文字}）"},
+		{keys: "sd", id: "surround-delete", args: editcmd.Surrounds(1), desc: "{文字} の囲みを消す（sd{文字}）"},
+		{keys: "sr", id: "surround-replace", args: editcmd.Surrounds(2), desc: "囲みを替える（sr{前の文字}{後の文字}）"},
 		// req: FR-485
 		{keys: "sdb", id: "surround-delete-auto", desc: "最も近い囲みを消す"},
-		{keys: "srb", id: "surround-replace-auto", surrounds: 1, desc: "最も近い囲みを {文字} の囲みに替える（srb{文字}）"},
+		{keys: "srb", id: "surround-replace-auto", args: editcmd.Surrounds(1), desc: "最も近い囲みを {文字} の囲みに替える（srb{文字}）"},
 		// gcc は、Neovim 0.12.5 と同じく gc の後の行単位の対象（回数は行数）に当たる省略形にする（FR-169）。
 		// gc（オペレーター）と gcc の両方があるので、gc の後は次のキーを待つ（Parser の説明。Neovim の gc と gcc の割り当てと同じ）。
 		// <C-_> と <C-/> は、オーナーの nvim の割り当て（ノーマルモードでは gcc）に合わせた。
@@ -303,7 +324,7 @@ var (
 		{keys: "gv", id: "visual-reselect", modes: MapNormal | MapVisual, desc: "直前のビジュアルモードの選択を選び直す（ビジュアルモードでは今の選択と入れ替える）"},
 		// バッファの全体を文字単位のビジュアルモードで選ぶ。カーソルも画面も動かさない（FR-130。#263）。
 		// 既定のキーは、ノーマルモードとビジュアルモードの <Leader>a である（オーナーの決め。#364）。
-		// <Leader> は、LSP と DAP の既定のキー（providerKeys）と同じく、キーマップを作る時点の leader にする（builtinKeymap）。
+		// <Leader> は、LSP と DAP の既定のキー（providerKeys）と同じく、キーマップを作る時点の leader にする（tableKeymap）。
 		// req: FR-130
 		{keys: "<Leader>a", id: "select-all", modes: MapNormal | MapVisual, desc: "カーソルを動かさずにバッファの全体を選ぶ"},
 		// スクロールの操作（FR-173）。画面の表示領域を動かすので、モーションではなく操作にする。
@@ -382,7 +403,7 @@ var (
 		{keys: "<ScrollWheelLeft>", id: "mouse.scroll-left", modes: MapNormal | MapVisual | MapInsert, desc: "行を折り返さないとき、表示領域を mouse.scrollColumns の列だけ左へ送る（折り返すときは、拡張機能が指定した折り返さない塊の行の上でその塊を送る）"},
 	}
 
-	// builtinInsert は、インサートモードのカーソルの移動と削除の操作である（FR-127）。internal/command の State.insertAction が実装を引く。
+	// builtinInsert は、インサートモードのカーソルの移動と削除の操作である（FR-127）。internal/command の State.runInsert が実装を引く。
 	// ID には接頭辞 insert. を付け、ノーマルモードのモーションの ID と分ける（$ と <End> は止まる位置が違うため。#257 の決定）。
 	// keys が空の行は、既定のキーを持たない操作で、設定の keymap で割り当てたときだけ使える。
 	// 文字の入力、<CR>、<Tab>、<Esc> は、1 文字の入力の速さに触れないために表を通さない（要件定義 8.1。checkInsertKeys）。
@@ -399,8 +420,8 @@ var (
 		{keys: "<PageUp>", id: "insert.page-up", modes: MapInsert, desc: "1 画面上へスクロールする"},
 		{keys: "<PageDown>", id: "insert.page-down", modes: MapInsert, desc: "1 画面下へスクロールする"},
 		{keys: "<BS>", id: "insert.delete-prev-char", modes: MapInsert, desc: "前の文字を消す"},
-		{keys: "<Del>", id: "insert.delete-char", modes: MapInsert, desc: "カーソルの文字を消す"},
-		{keys: "", id: "insert.delete-to-line-end", modes: MapInsert, desc: "カーソルから行末まで消す（行末では次の行をつなげる）"},
+		{keys: "<Del>", id: "insert.delete-char", inTable: true},
+		{keys: "", id: "insert.delete-to-line-end", inTable: true},
 		{keys: "", id: "insert.delete-prev-word", modes: MapInsert, desc: "前の単語を消す（行の先頭では前の行とつなげる）"},
 		{keys: "", id: "insert.delete-to-line-start", modes: MapInsert, desc: "カーソルから行の先頭まで消す"},
 	}
@@ -665,7 +686,7 @@ func DefaultKeymap(ops *editcmd.Table) *Keymap {
 //
 // req: FR-03, FR-95, FR-96, FR-97
 func DefaultKeymapLeader(ops *editcmd.Table, leader []editcmd.Key) (m *Keymap, errs []error) {
-	m, errs = builtinKeymap(ops, leader)
+	m, errs = tableKeymap(builtinTables, ops, leader)
 	for _, s := range providerKeys {
 		keys, err := editcmd.ParseKeysLeader(s.keys, leader)
 		if err == nil {
@@ -690,7 +711,7 @@ func DefaultKeymapLeader(ops *editcmd.Table, leader []editcmd.Key) (m *Keymap, e
 			Ref: editcmd.Ref{ID: s.id, Extension: ProviderExtension}, Description: s.desc,
 		})
 		if err != nil {
-			// 表の誤りはプログラムの誤りで、テストで検出する（builtinKeymap と同じ）。
+			// 表の誤りはプログラムの誤りで、テストで検出する。
 			panic(fmt.Sprintf("プレビューの操作の表の誤り: %v", err))
 		}
 	}
@@ -746,11 +767,14 @@ func CommandLineAction(cmdline string) (id string, ok bool) {
 	return "", false
 }
 
-// builtinTables は、本体の操作の表と、その種類である。順は、ID から操作を引くとき（UserBinding）の優先の順でもある。
-var builtinTables = []struct {
+// keyTable は、既定のキーの表の 1 つである。kind は、操作の表に移していない行の操作の種類である。
+type keyTable struct {
 	kind  BindingKind
 	specs []spec
-}{
+}
+
+// builtinTables は、本体の操作の表と、その種類である。順は、ID から操作を引くとき（UserBinding）の優先の順でもある。
+var builtinTables = []keyTable{
 	{BindMotion, builtinMotions},
 	{BindOperator, builtinOperators},
 	{BindTextObject, builtinTextObjects},
@@ -758,36 +782,26 @@ var builtinTables = []struct {
 	{BindAction, builtinInsert},
 }
 
-// builtinKeymap は、本体の操作の表（builtinMotions など）だけを登録したキーマップを返す。
+// tableKeymap は、既定のキーの表 tables（本体では builtinTables）の行を登録したキーマップを返す。行の操作の宣言は ops から引く（spec.resolve）。
 // keys が空の行（既定のキーの無い操作）は登録しない。
 // keys の <Leader> は leader（nil なら既定の leader）にする（editcmd.ParseKeysLeader）。
 // <Leader> を含む行は、利用者の leader によっては先に登録した行と同じキーの列になる（leader が s なら <Leader>a は sa になる）ので、
 // 登録できなかった行は panic せずに errs に返す（providerKeys と同じ扱い）。
-// 既定の leader で errs が空であること（表の誤りが無いこと）は、テスト（TestProviderKeys、TestLeaderSelectAll）が確かめる。
-func builtinKeymap(ops *editcmd.Table, leader []editcmd.Key) (m *Keymap, errs []error) {
+// 既定の leader で errs が空であること（表の誤りが無いこと）は、internal/editor のテスト（TestOperations）が確かめる。
+func tableKeymap(tables []keyTable, ops *editcmd.Table, leader []editcmd.Key) (m *Keymap, errs []error) {
 	m = NewKeymap()
-	for _, t := range builtinTables {
+	for _, t := range tables {
 		for _, row := range t.specs {
 			if row.keys == "" {
 				continue
 			}
-			s := row.resolve(t.kind, ops)
-			keys, err := editcmd.ParseKeysLeader(s.keys, leader)
+			r := row.resolve(t.kind, ops)
+			keys, err := editcmd.ParseKeysLeader(r.keys, leader)
 			if err == nil {
-				err = m.Bind(Binding{
-					Kind:            s.kind,
-					Modes:           s.modes,
-					Keys:            keys,
-					Ref:             editcmd.Ref{ID: s.id},
-					TakesChar:       s.takesChar,
-					Surrounds:       s.surrounds,
-					NextMode:        s.next,
-					Description:     s.desc,
-					LineDescription: s.line,
-				})
+				err = m.Bind(r.binding(keys))
 			}
 			if err != nil {
-				errs = append(errs, fmt.Errorf("本体の操作 %s の既定のキー %s を登録できない: %w", s.id, s.keys, err))
+				errs = append(errs, fmt.Errorf("本体の操作 %s の既定のキー %s を登録できない: %w", r.op.ID, r.keys, err))
 			}
 		}
 	}

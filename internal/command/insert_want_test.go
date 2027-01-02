@@ -98,7 +98,7 @@ func TestInsertWantNeovim(t *testing.T) {
 			text = longWantText()
 		}
 		t.Run(fmt.Sprintf("%q/%s", tc.text, tc.keys), func(t *testing.T) {
-			s := New(newBuffer(text), input.NewParser(defaultKeymap()))
+			s := New(newBuffer(text), input.NewParser(defaultKeymap()), testOperations)
 			vp := &fakeViewport{rows: 9}
 			s.Viewport = vp
 			s.Columns = tabColumns{}

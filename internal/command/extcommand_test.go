@@ -14,7 +14,7 @@ import (
 // newExtCommandState は、fakeExt の dup.line をコマンドラインから :dup.line で呼べる State を返す。
 func newExtCommandState(t *testing.T, text string, ext Extensions) *State {
 	t.Helper()
-	s := New(newBuffer(text), input.NewParser(extKeymap(t)))
+	s := New(newBuffer(text), input.NewParser(extKeymap(t)), testOperations)
 	s.Extensions = ext
 	s.Ex.ExtCommand = func(id string) (string, bool) {
 		if id == "dup.line" {

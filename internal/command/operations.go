@@ -1,6 +1,7 @@
 package command
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
@@ -8,87 +9,110 @@ import (
 )
 
 // operation は、本体の操作 1 つの、宣言と実装の組である。
-// 操作を足すときは、operations に 1 行を足す。既定のキーは、internal/input の表に ID で書く。
+// 操作を足すときは、operationRows（optable.go）に 1 行を足す。既定のキーは、internal/input の表に ID で書く。
 type operation struct {
 	editcmd.Operation
-	// run は、操作の実装である。キーから呼んだときも Ex コマンドから呼んだときも、この関数を実行する。
-	run actionFunc
+	impl impl
 }
 
-// operations は、このパッケージが実装を持つ操作の表である（#1257）。
-// 表に移していない操作は、宣言が internal/input の表に、実装が actions に、性質が repeatableActions と keepsTextActions にある。
-// 1 つの操作を、この表とそれらの両方には書かない。
-var operations []operation
-
-// operationIndex は、operations の行を ID で引く表である。
-var operationIndex map[string]*operation
-
-func init() {
-	// run の関数は State のメソッドを通して表を参照するので、初期化の循環を避けて init で作る。
-	operations = []operation{
-		{editcmd.Operation{
-			ID: "replace-char", Kind: editcmd.OpAction, Modes: editcmd.MapNormal, TakesChar: true,
-			Description: "カーソルの文字を {文字} に置き換える",
-			Traits:      editcmd.Traits{Edits: editcmd.EditsText, Repeats: true},
-		}, actReplaceChar},
-		{editcmd.Operation{
-			ID: "page-down", Kind: editcmd.OpAction, Modes: editcmd.MapNormal | editcmd.MapVisual,
-			Description: "1 画面下へスクロールする",
-			Traits:      editcmd.Traits{Edits: editcmd.EditsNone},
-		}, actPage(true)},
-		// Ex コマンドの :suspend と :stop も、この操作を呼ぶ（ex.ActionOperation）。
-		{editcmd.Operation{
-			ID: "suspend", Kind: editcmd.OpAction, Modes: editcmd.MapNormal | editcmd.MapVisual,
-			Description: "シェルの背面へ移す（シェルの fg で戻る）",
-			Traits:      editcmd.Traits{Edits: editcmd.EditsNone},
-		}, actSuspend},
-	}
-	operationIndex = make(map[string]*operation, len(operations))
-	for i := range operations {
-		operationIndex[operations[i].ID] = &operations[i]
-	}
-	if err := checkExOperations(ex.OperationIDs()); err != nil {
-		panic(err) // 表の誤りはプログラムの誤りである
-	}
+// impl は、操作の実装である。関数の型は、実行の種類ごとに違う。
+// どの項目を書くかは、宣言の種類とモードで決まり、過不足は NewOperations が誤りにする（operation.check）。
+type impl struct {
+	// action は、対象を取らない操作の、ノーマルモードとビジュアルモードの実装である。キーから呼んだときも Ex コマンドから呼んだときも、
+	// この関数を実行する。
+	action actionFunc
+	// operator は、オペレーターの実装である。対象（ビジュアルモードでは選択）を解決した範囲を受け取る。
+	operator operatorFunc
+	// insert は、対象を取らない操作の、インサートモードの実装である。
+	insert insertFunc
 }
 
-// checkExOperations は、Ex コマンドから呼ぶ操作 ids が、どれも operations にあり、本文を変えない（EditsNone）ことを確かめる。
-// 本文を変える操作を呼べない理由は、ex.ActionOperation の doc にある。
-func checkExOperations(ids []string) error {
-	for _, id := range ids {
-		op, ok := operationIndex[id]
-		if !ok {
-			return fmt.Errorf("ex command refers to unknown operation %q", id)
-		}
-		if op.Traits.Edits != editcmd.EditsNone {
-			return fmt.Errorf("ex command refers to operation %q, which edits text", id)
-		}
+// check は、実装が宣言の種類とモードに合わなければ誤りを返す。宣言そのものの誤りは editcmd.NewTable が確かめる。
+func (op operation) check() error {
+	action := op.Kind == editcmd.OpAction
+	switch {
+	case op.impl.action == nil && op.impl.operator == nil && op.impl.insert == nil:
+		return fmt.Errorf("operation %q: no implementation", op.ID)
+	case (op.impl.operator != nil) != (op.Kind == editcmd.OpOperator),
+		(op.impl.action != nil) != (action && op.Modes&(editcmd.MapNormal|editcmd.MapVisual) != 0),
+		(op.impl.insert != nil) != (action && op.Modes&editcmd.MapInsert != 0):
+		return fmt.Errorf("operation %q: implementation does not match kind %v and modes %04b", op.ID, op.Kind, op.Modes)
 	}
 	return nil
 }
 
-// Operations は、このパッケージが実装を持つ操作の宣言を、表の順に返す。
-// internal/editor が、キーマップと操作の ID の一覧を作るための表（editcmd.Table）にする。
-func Operations() []editcmd.Operation {
-	out := make([]editcmd.Operation, len(operations))
-	for i, op := range operations {
-		out[i] = op.Operation
-	}
-	return out
+// Operations は、このパッケージが実装を持つ操作の、宣言と実装の表である（#1263）。NewOperations が 1 回だけ検査して作り、作った後は変わらないので、
+// 複数の State で共有できる。呼び出し側は、同じ表を State（New）に渡し、宣言（Table）を internal/input に渡す。
+//
+// 表に移していない操作は、宣言が internal/input の表に、実装が actions、operators、insertActions に、性質が keepsTextActions にある。
+// 1 つの操作を、この表とそれらの両方には書かない。
+type Operations struct {
+	table *editcmd.Table
+	rows  map[string]operation // ID から行へ
 }
 
-// lookupOperation は、ref が指す操作の行を返す。表に移していない本体の操作と、拡張機能の操作では、ok は false である。
-func lookupOperation(ref editcmd.Ref) (op *operation, ok bool) {
-	if !ref.Builtin() {
-		return nil, false
+// NewOperations は、操作の表を作る。
+// 宣言の誤り、ID の重なり、宣言に合わない実装、Ex コマンドの表が呼べない操作を指していることは、表を書いたプログラムの誤りで、誤りを返す。
+func NewOperations() (*Operations, error) {
+	return newOperations(operationRows(), ex.OperationIDs())
+}
+
+// newOperations は、行 rows の表を作り、Ex コマンドから呼ぶ操作 exIDs が呼べるものかを確かめる（NewOperations）。
+func newOperations(rows []operation, exIDs []string) (*Operations, error) {
+	o := &Operations{rows: make(map[string]operation, len(rows))}
+	decls := make([]editcmd.Operation, 0, len(rows))
+	var errs []error
+	for _, row := range rows {
+		errs = append(errs, row.check())
+		decls = append(decls, row.Operation)
+		o.rows[row.ID] = row // ID の重なりは NewTable が誤りにする
 	}
-	op, ok = operationIndex[ref.ID]
+	table, err := editcmd.NewTable(decls...)
+	errs = append(errs, err)
+	for _, id := range exIDs {
+		errs = append(errs, o.checkEx(id))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	o.table = table
+	return o, nil
+}
+
+// Table は、操作の宣言の表を返す。キーマップと操作の ID の一覧を作るために、internal/input に渡す。
+func (o *Operations) Table() *editcmd.Table { return o.table }
+
+// lookup は、ref が指す操作の行を返す。表に移していない本体の操作と、拡張機能の操作では、ok は false である。
+func (o *Operations) lookup(ref editcmd.Ref) (op operation, ok bool) {
+	if !ref.Builtin() {
+		return operation{}, false
+	}
+	op, ok = o.rows[ref.ID]
 	return op, ok
+}
+
+// checkEx は、操作 id が、Ex コマンドから呼べるもの（表にあり、対象を取らず、本文を変えない）でなければ誤りを返す。
+// 本文を変える操作を呼べない理由は、ex.ActionOperation の doc にある。
+func (o *Operations) checkEx(id string) error {
+	op, ok := o.rows[id]
+	switch {
+	case !ok:
+		return fmt.Errorf("ex command refers to unknown operation %q", id)
+	case op.impl.action == nil:
+		return fmt.Errorf("ex command refers to operation %q, which cannot run without a key", id)
+	case op.Traits.Edits != editcmd.EditsNone:
+		return fmt.Errorf("ex command refers to operation %q, which edits text", id)
+	}
+	return nil
 }
 
 // exOperation は、Ex コマンドが求めた操作（ex.ActionOperation）を実行する。
 // キーから呼んだときと同じ実装を実行する。Vim の Ex コマンドと同じく、ドットリピートには記録しない。
-// 呼べるのは本文を変えない操作だけ（checkExOperations）なので、編集を禁止したバッファかを確かめず、アンドゥの単位も作らない。
+// 呼べない操作（checkEx）は、実行せずに失敗にする。Ex コマンドの表の行は NewOperations が確かめているので、失敗するのは、
+// 行を通さずに作った動作だけである。本文を変えない操作だけなので、編集を禁止したバッファかを確かめず、アンドゥの単位も作らない。
 func (s *State) exOperation(ref editcmd.Ref) error {
+	if err := s.ops.checkEx(ref.ID); err != nil {
+		return failf("%v", err)
+	}
 	return s.action(editcmd.Command{Kind: editcmd.KindAction, Action: ref, Count: 1})
 }

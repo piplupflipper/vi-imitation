@@ -194,6 +194,9 @@ type State struct {
 	// マクロの再生が部品を経由して戻ったときに、戻った後の変更を前の変更と 1 つのアンドゥの単位にするのに使う（replayundo.go）。
 	Component func() bool
 
+	// ops は、操作の実装と性質の表である（New）。
+	ops *Operations
+
 	buf    *buffer.Buffer
 	cursor buffer.Position
 	want   int
@@ -302,9 +305,10 @@ type KeyParser interface {
 // New は、バッファ b を編集する State を、ノーマルモード、カーソルは先頭で作る。
 // p は、キーを解釈する口である（ふつうは input.NewParser に、拡張機能の操作を足したキーマップを渡したもの）。
 // マクロの再生も p を通すので、p は State 専用のものを渡す。
+// ops は、操作の実装と性質を引く表である。p のキーマップを作った宣言（Operations.Table）と同じ表を渡す。
 // エディタ全体に 1 つの値（Shared）は、空の専用のものを持つ。ほかの State と同じものにするには、TakeOver か TakeOverShared を呼ぶ。
-func New(b *buffer.Buffer, p KeyParser) *State {
-	s := &State{Shared: &Shared{}, buf: b, parser: p}
+func New(b *buffer.Buffer, p KeyParser, ops *Operations) *State {
+	s := &State{Shared: &Shared{}, buf: b, parser: p, ops: ops}
 	s.Ex.Mark = s.mark
 	s.Ex.ClosedFold = s.closedFoldInEx
 	return s

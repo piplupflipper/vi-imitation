@@ -19,14 +19,13 @@ type Action struct {
 	Modes MapMode
 	// Provider は、提供者（LSP と DAP の拡張機能）へ振り分ける操作であるかを表す（ProviderExtension）。
 	Provider bool
-	// Description は、操作の説明文である。同じ ID の行が複数あれば、表の最初の行の説明文である。
+	// Description は、操作の説明文である。操作の表にある操作では宣言の説明文、ほかの操作では、既定のキーの表の最初の行の説明文である。
 	Description string
 
-	takesChar bool
-	surrounds int // Binding.Surrounds に入れる数
-	next      editcmd.Mode
-	line      string // Binding.LineDescription に入れる説明文
-	cmdline   string // providerSpec.cmdline
+	args    editcmd.CharArgs
+	next    editcmd.Mode
+	line    string // Binding.LineDescription に入れる説明文
+	cmdline string // providerSpec.cmdline
 }
 
 // Actions は、設定の keymap の右辺に書ける本体の操作を、ID の一覧の順（本体の操作の表の順、提供者へ振り分ける操作の表の順）に返す。
@@ -38,6 +37,11 @@ type Action struct {
 //
 // req: FR-126
 func Actions(ops *editcmd.Table) []Action {
+	return tableActions(builtinTables, ops, providerKeys, previewKeys, viewChildKeys)
+}
+
+// tableActions は、既定のキーの表 tables と providers の行の操作を、行の順に、ID と種類ごとに 1 件にまとめて返す（Actions）。
+func tableActions(tables []keyTable, ops *editcmd.Table, providers ...[]providerSpec) []Action {
 	var out []Action
 	index := map[string]int{} // ID と種類から out の添字へ
 	add := func(a Action) {
@@ -49,13 +53,13 @@ func Actions(ops *editcmd.Table) []Action {
 		index[key] = len(out)
 		out = append(out, a)
 	}
-	for _, t := range builtinTables {
+	for _, t := range tables {
 		for _, row := range t.specs {
-			s := row.resolve(t.kind, ops)
-			add(Action{ID: s.id, Kind: s.kind, Modes: s.assignable, Description: s.desc, takesChar: s.takesChar, surrounds: s.surrounds, next: s.next, line: s.line})
+			op := row.resolve(t.kind, ops).op
+			add(Action{ID: op.ID, Kind: op.Kind, Modes: op.Modes, Description: op.Description, args: op.Args, next: op.NextMode, line: op.LineDescription})
 		}
 	}
-	for _, ss := range [][]providerSpec{providerKeys, previewKeys, viewChildKeys} {
+	for _, ss := range providers {
 		for _, s := range ss {
 			modes := s.modes
 			if modes == 0 {
@@ -83,10 +87,14 @@ func Actions(ops *editcmd.Table) []Action {
 //
 // req: FR-126, FR-520
 func UserBinding(ops *editcmd.Table, mode MapMode, keys []editcmd.Key, id string) (Binding, error) {
+	return userBinding(Actions(ops), mode, keys, id)
+}
+
+// userBinding は、actions から操作を引く UserBinding である。
+func userBinding(actions []Action, mode MapMode, keys []editcmd.Key, id string) (Binding, error) {
 	if mode != MapNormal && mode != MapVisual && mode != MapInsert {
 		return Binding{}, fmt.Errorf("操作を割り当てられないモードである: %04b", mode)
 	}
-	actions := Actions(ops)
 	found := false
 	for _, a := range actions {
 		if a.ID != id {
@@ -98,7 +106,7 @@ func UserBinding(ops *editcmd.Table, mode MapMode, keys []editcmd.Key, id string
 		}
 		b := Binding{
 			Kind: a.Kind, Modes: mode, Keys: slices.Clone(keys), Ref: editcmd.Ref{ID: a.ID},
-			TakesChar: a.takesChar, Surrounds: a.surrounds, NextMode: a.next, Description: a.Description, LineDescription: a.line, User: true,
+			Args: a.args, NextMode: a.next, Description: a.Description, LineDescription: a.line, User: true,
 		}
 		if a.Provider {
 			b.Ref.Extension = ProviderExtension

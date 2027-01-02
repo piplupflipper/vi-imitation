@@ -577,7 +577,7 @@ func TestSurroundLastInputResume(t *testing.T) {
 		"saiwi1\r2\rsdi1\r2\rsaiwi1\r2\rgD0sdI", // 探した囲み
 	} {
 		newState := func(ext Extensions) *State {
-			s := New(newBuffer("foo\nbar"), input.NewParser(extKeymap(t)))
+			s := New(newBuffer("foo\nbar"), input.NewParser(extKeymap(t)), testOperations)
 			s.Extensions = ext
 			if !s.registers.Set('a', Register{Text: macro}) {
 				t.Fatal("レジスター a に書けない")

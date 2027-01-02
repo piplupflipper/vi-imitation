@@ -61,15 +61,9 @@ type Binding struct {
 	Modes MapMode
 	Keys  []editcmd.Key
 	Ref   editcmd.Ref
-	// TakesChar は、文字の引数を 1 つ取るかを表す。
-	// モーション（f、t）と操作（r）ではキーの列の直後に、オペレーターでは対象の後に取る
-	// （拡張機能の surround の ysiw) の ')'）。テキストオブジェクトではキーの列の直後に取る。
-	TakesChar bool
-	// Surrounds は、囲みの文字（基本設計 4.8）を取る数である（sd は 1、sr は 2）。0 なら取らない。取る位置は TakesChar と同じである。
-	// SurroundsByCount なら、キーの前の回数の数だけ取り（2saiw([）、その回数を対象の回数に掛けない。
-	// 受け取った文字は、操作では Command.Surrounds に、テキストオブジェクト（is、as）では Target.Surround に入る。
-	// TakesChar とは一緒に使わない（Bind が拒む）。
-	Surrounds int
+	// Args は、文字の引数の取り方である（f、t、r、sa、is。拡張機能の surround の ysiw) の ')'）。操作の宣言（editcmd.Operation）の Args と同じである。
+	// 種類に合わない取り方は Bind が拒む（editcmd.CharArgs.Check）。
+	Args editcmd.CharArgs
 	// NextMode は、実行の後に移るモードである（i や c ならインサートモード）。
 	NextMode editcmd.Mode
 	// Description は、キーの一覧（FR-90。基本設計 7.2）に出す説明文である。
@@ -87,15 +81,12 @@ type Binding struct {
 	User bool
 }
 
-// SurroundsByCount は、Binding.Surrounds の、キーの前の回数の数だけ囲みの文字を取ることを表す値である（sa と、ビジュアルモードの sr）。
-const SurroundsByCount = -1
-
-// CharArgs は、登録が取る文字の引数の数を返す。回数の数だけ取るもの（SurroundsByCount）は、回数を付けないときの 1 を返す。
+// CharArgs は、登録が取る文字の引数の数を返す。回数の数だけ取るもの（editcmd.CharArgs.ByCount）は、回数を付けないときの 1 を返す。
 func (b Binding) CharArgs() int {
-	if b.TakesChar || b.Surrounds == SurroundsByCount {
+	if b.Args.ByCount {
 		return 1
 	}
-	return b.Surrounds
+	return b.Args.N
 }
 
 // Keymap は、キーの列から操作を引く対応表である。
@@ -192,12 +183,8 @@ func normalizeBinding(b *Binding) error {
 	if len(b.Keys) == 0 || b.Ref.ID == "" {
 		return fmt.Errorf("キーの列と ID は空にできない: %q %q", editcmd.KeysString(b.Keys), b.Ref.ID)
 	}
-	switch {
-	case b.Surrounds == 0:
-	case b.TakesChar:
-		return fmt.Errorf("囲みの文字と、ほかの文字の引数は、一緒に取れない: %q", editcmd.KeysString(b.Keys))
-	case b.Kind == BindMotion, b.Kind == BindTextObject && b.Surrounds != 1:
-		return fmt.Errorf("%v が取れない数の囲みの文字である: %q %d", b.Kind, editcmd.KeysString(b.Keys), b.Surrounds)
+	if err := b.Args.Check(b.Kind); err != nil {
+		return fmt.Errorf("%q の文字の引数の取り方を使えない: %w", editcmd.KeysString(b.Keys), err)
 	}
 	if reservedFirstKey(b.Keys[0], b.Modes) {
 		return fmt.Errorf("%q は、回数、レジスター、マクロ、ドットリピートとして先に読まれるキーで始まる", editcmd.KeysString(b.Keys))
