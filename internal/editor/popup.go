@@ -197,7 +197,7 @@ func (e *Editor) closeFloat(notify bool) {
 		e.sendViewNotify(f, ext.MethodViewClosed, ext.ViewClosedParams{View: ext.ViewID(f.id)})
 	}
 	// 再生中の <CR> が答えた一覧を待っていたなら、選べないので再生を止める（finderreplay.go。#676）。
-	e.selectClosed(f)
+	e.here().selectClosed(f)
 }
 
 // leaveClosedFloat は、閉じる部品 f にフォーカスがあれば外し、開いたときのタブへ戻す。そのタブが無くなっていれば最初のタブへ戻す。

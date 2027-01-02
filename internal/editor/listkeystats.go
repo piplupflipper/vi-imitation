@@ -175,7 +175,7 @@ func (e *Editor) listStats(f *floatState) *listKeyStats {
 }
 
 // noteListShown は、描く前（syncPreview）に、部品 f の経路と桁数と、プレビューを窓に出すかを集計に残す。
-func (e *Editor) noteListShown(f *floatState, shown bool) {
+func (e session) noteListShown(f *floatState, shown bool) {
 	st := e.listStats(f)
 	if st == nil {
 		return
@@ -202,7 +202,7 @@ func listCursorRow(f *floatState) int {
 
 // listKeyTarget は、キー in を受ける、集計を持つ部品と、キーを処理する前のカーソルの行を返す。無ければ nil である。
 // in の client を読み込んだ（useClient）後に呼ぶ。
-func (e *Editor) listKeyTarget(in keyInput) (*floatState, int) {
+func (e session) listKeyTarget(in keyInput) (*floatState, int) {
 	f := e.float
 	if in.comp != nil {
 		f = in.comp.f

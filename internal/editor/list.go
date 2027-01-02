@@ -19,10 +19,10 @@ import (
 // 応答は問い合わせた時点の写しで、イベントループが、その拡張機能へ最後に問い合わせを始めた client（extView）を読み込んで作る。
 // 「その client の」ものになるのはジャンプリスト（client ごと。基本設計 4.4）と、タブの Own である。
 
-// editorList は、一覧 kind の写しを返す。読み込んでいる client を、問い合わせを始めた client として扱う。
+// editorList は、一覧 kind の写しを返す。対象の client を、問い合わせを始めた client として扱う。
 //
 // req: FR-107
-func (e *Editor) editorList(kind ext.EditorListKind) ext.EditorListResult {
+func (e session) editorList(kind ext.EditorListKind) ext.EditorListResult {
 	var r ext.EditorListResult
 	switch kind {
 	case ext.ListTabs:
@@ -62,7 +62,7 @@ type execGrant struct {
 
 // grantExecute は、拡張機能 extID のポップアップで利用者が項目を選んだことを覚え、view/select に付ける選択の番号を返す。
 // 拡張機能ごとに最後の 1 回だけを覚える（前の選択への editor/execute は断る）。
-func (e *Editor) grantExecute(extID string) uint64 {
+func (e session) grantExecute(extID string) uint64 {
 	e.execGrants.seq++
 	if e.execGrants.byExt == nil {
 		e.execGrants.byExt = map[string]execGrant{}
@@ -134,7 +134,9 @@ func (e *Editor) editorExecuteRequest(ev *exthost.EditorExecuteRequest) {
 	}
 	// 実行は操作中の client として行う（キーを打ったのと同じ）。終わった後も、その client を操作中のままにする。
 	e.useClient(g.client)
-	e.editorExecute(p, g.helpBack)
+	if err := e.here().editorExecute(p, g.helpBack); err != nil {
+		e.showError(err)
+	}
 	e.afterKey()
 }
 
@@ -166,7 +168,7 @@ func (e *Editor) keyRowOf(label string) (keyRow, error) {
 	return rows[pick], nil
 }
 
-// editorExecute は、editor/execute を、読み込んでいる client（操作中の client にしてある）で行う。editorExecuteRequest が確かめた後に呼ぶ。
+// editorExecute は、editor/execute を、対象の client（操作中の client にしてある）で行う。editorExecuteRequest が確かめた後に呼ぶ。
 //
 //   - Keys: キーの一覧（keyRows）からその表記の行を引き直し、キーの一覧で選んだのと同じく selectKeyRow で実行する。
 //     同じ表記の行が複数あれば（< の n と v など）、ノーマルモードの行を選ぶ
@@ -176,22 +178,20 @@ func (e *Editor) keyRowOf(label string) (keyRow, error) {
 //
 // どれもマクロに記録しない（選んだ <CR> が記録されている）。ドットリピートの値は、Keys と Command では打ったときと同じく替わる。
 //
+// 語かキーの行が見つからなければ、利用者に知らせる誤りを返す。実行したキーの失敗は、キーの処理が知らせるので返さない。
+//
 // req: FR-107, FR-148
-func (e *Editor) editorExecute(p ext.EditorExecuteParams, back []helpVisit) {
+func (e session) editorExecute(p ext.EditorExecuteParams, back []helpVisit) error {
 	if p.Help != "" {
-		if err := e.openListedHelp(p.Help, back); err != nil {
-			e.showError(err)
-		}
-		return
+		return e.openListedHelp(p.Help, back)
 	}
 	if p.Keys != "" {
 		r, err := e.keyRowOf(p.Keys)
 		if err != nil {
-			e.showError(err)
-			return
+			return err
 		}
 		e.selectKeyRow(r)
-		return
+		return nil
 	}
 	keys := []editcmd.Key{editcmd.Rune(':')}
 	for _, r := range p.Command {
@@ -202,21 +202,18 @@ func (e *Editor) editorExecute(p ext.EditorExecuteParams, back []helpVisit) {
 	defer func() { e.noRecord = false }()
 	// 一覧から実行するコマンドラインは、利用者が打った行ではないので、キーマップの展開と同じく入力の履歴に積まない（FR-446）。
 	e.feedMapped(tagKeys(keys, true))
+	return nil
 }
 
 // listTabs は、すべての編集の client のタブを、client の古い順に、タブの並びの順で返す。
-// カーソルのあるタブは、フォーカスのあるポップアップを開いている client では、ポップアップを開いたときのタブである（Editor.tab）。
-func (e *Editor) listTabs() []ext.ListTab {
+// カーソルのあるタブは、フォーカスのあるポップアップを開いている client では、ポップアップを開いたときのタブである（viewFields.tab）。
+func (e session) listTabs() []ext.ListTab {
 	var out []ext.ListTab
 	for _, c := range e.clients {
 		if c.detached {
 			continue
 		}
-		v := e.viewOf(c)
-		cur := v.cur
-		if f := v.float; f != nil && f.focused {
-			cur = f.base
-		}
+		cur := e.viewOf(c).tab()
 		for _, bs := range c.tabs {
 			out = append(out, ext.ListTab{
 				// client の番号は、本体のほかの表示（ownerName の「client N のタブです」など）と同じ ClientInfo.ID である（PR #249 のレビューの必須 3）。
@@ -288,8 +285,8 @@ func listKeys(rows []keyRow) []ext.ListKey {
 
 // listRegisters は、カーソルのあるバッファのレジスターと履歴（:registers の一覧と同じ並び）を返す。
 // レジスターは client の間で共有する（FR-58）。
-func (e *Editor) listRegisters() []ext.ListRegister {
-	entries := e.cur.state.Registers().List()
+func (e session) listRegisters() []ext.ListRegister {
+	entries := e.keyView().state.Registers().List()
 	out := make([]ext.ListRegister, len(entries))
 	for i, en := range entries {
 		r := ext.ListRegister{Index: en.Index, Text: en.Register.Text, Linewise: en.Register.Linewise}
@@ -301,8 +298,8 @@ func (e *Editor) listRegisters() []ext.ListRegister {
 	return out
 }
 
-// listJumps は、読み込んでいる client のジャンプリストを、古い順に返す。:jumps と同じく、先に同じ行の古い項目を除く（cleanupJumps）。
-func (e *Editor) listJumps() []ext.ListJump {
+// listJumps は、対象の client のジャンプリストを、古い順に返す。:jumps と同じく、先に同じ行の古い項目を除く（cleanupJumps）。
+func (e session) listJumps() []ext.ListJump {
 	e.cleanupJumps()
 	out := make([]ext.ListJump, 0, len(e.jumps))
 	for i, j := range e.jumps {

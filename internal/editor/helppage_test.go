@@ -60,7 +60,7 @@ func TestHelpPages(t *testing.T) {
 			if w.Kind == ext.HelpKindSection {
 				continue // 語の説明でなく節を開く（TestListedHelpPage）
 			}
-			p, ok := h.e.helpPage(w.Word)
+			p, ok := h.e.here().helpPage(w.Word)
 			if !ok || len(p.entries) == 0 {
 				t.Errorf("%s: 説明の画面が無い（%+v）", w.Word, p)
 				continue
@@ -86,7 +86,7 @@ func TestHelpPages(t *testing.T) {
 								t.Errorf("%s: リンク %q: %s", w.Word, k.md.Target, notice)
 							}
 						}
-						if to, ok := h.e.pageOf(ref); (k.md == nil || ref != helpRef{}) && (!ok || ref.word != "" && len(to.entries) == 0) {
+						if to, ok := h.e.here().pageOf(ref); (k.md == nil || ref != helpRef{}) && (!ok || ref.word != "" && len(to.entries) == 0) {
 							t.Errorf("%s: %q（%+v）を開けない", w.Word, l.text[k.start:k.end], ref)
 						}
 					}
@@ -203,7 +203,7 @@ undo. で始まる設定
            操作の ID`,
 	} {
 		h.e.do(func() {
-			p, ok := h.e.helpPage(word)
+			p, ok := h.e.here().helpPage(word)
 			if !ok {
 				t.Errorf("%s: 説明が無い", word)
 				return
@@ -232,7 +232,7 @@ func TestHelpOperationModes(t *testing.T) {
 			if n != 1 {
 				t.Errorf("%s が一覧に %d 件ある", word, n)
 			}
-			p, ok := h.e.helpPage(word)
+			p, ok := h.e.here().helpPage(word)
 			if !ok {
 				t.Errorf("%s: 説明が無い", word)
 				continue
@@ -270,7 +270,7 @@ func TestHelpPageOverridden(t *testing.T) {
 	} {
 		h.e.do(func() {
 			var got []string
-			for _, en := range h.e.helpEntries(tt.word) {
+			for _, en := range h.e.here().helpEntries(tt.word) {
 				if en.name == ":substitute" || strings.HasPrefix(en.name, ":") {
 					continue
 				}
@@ -337,7 +337,7 @@ func TestHelpKeyNotes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := start(t, tt.cfg)
 			h.e.do(func() {
-				es := slices.DeleteFunc(h.e.helpEntries(tt.word), func(en helpEntry) bool { return !strings.HasPrefix(en.kind, "キー（") })
+				es := slices.DeleteFunc(h.e.here().helpEntries(tt.word), func(en helpEntry) bool { return !strings.HasPrefix(en.kind, "キー（") })
 				check := func(what string, en helpEntry, want string) {
 					if got := fieldText(en, "補足"); want == "" && got != "" || !strings.Contains(got, want) {
 						t.Errorf("%s（%s）の補足 = %q, want %q", what, en.desc, got, want)
@@ -437,11 +437,11 @@ func TestHelpParserKeysOverridden(t *testing.T) {
 				case tt.dead != 0:
 					want = modeLetters(tt.dead) + " では設定の keymap が優先"
 				}
-				i := slices.IndexFunc(h.e.helpEntries(tt.word), func(en helpEntry) bool { return en.desc == row.Description })
+				i := slices.IndexFunc(h.e.here().helpEntries(tt.word), func(en helpEntry) bool { return en.desc == row.Description })
 				if i < 0 {
 					t.Fatalf(":help %s に既定の説明が無い", tt.word)
 				}
-				if got := h.e.helpEntries(tt.word)[i].warning; got != want {
+				if got := h.e.here().helpEntries(tt.word)[i].warning; got != want {
 					t.Errorf(":help %s の知らせ = %q, want %q", tt.word, got, want)
 				}
 			})
@@ -472,7 +472,7 @@ func TestHelpOverriddenNote(t *testing.T) {
 		{"q", "何もしない", "マクロの記録を始める（記録中の q で終える）", all},
 	} {
 		h.e.do(func() {
-			p, ok := h.e.helpPage(tt.word)
+			p, ok := h.e.here().helpPage(tt.word)
 			if !ok {
 				t.Fatalf(":help %s が無い", tt.word)
 			}
@@ -595,7 +595,7 @@ func TestHelpKeyEffects(t *testing.T) {
 						t.Errorf("一覧の行 %q、設定を通るはず = %v", r.describe(), tt.via != "")
 					}
 				}
-				entries := slices.DeleteFunc(h.e.helpEntries(tt.word), func(en helpEntry) bool {
+				entries := slices.DeleteFunc(h.e.here().helpEntries(tt.word), func(en helpEntry) bool {
 					return !strings.HasPrefix(en.kind, "キー") || strings.Contains(fieldText(en, "出どころ"), "設定の keymap") ||
 						listed && !strings.Contains(en.kind, modeNames(tt.mode, false))
 				})
@@ -648,7 +648,7 @@ func TestHelpCommandRows(t *testing.T) {
 			":write":     "バッファを書き出す",
 			":w":         "バッファを書き出す",
 		} {
-			if es := h.e.helpEntries(word); len(es) != 1 || helpPlain(es[0].desc) != want {
+			if es := h.e.here().helpEntries(word); len(es) != 1 || helpPlain(es[0].desc) != want {
 				t.Errorf(":help %s = %+v, want %q", word, es, want)
 			}
 		}
@@ -664,7 +664,7 @@ func TestHelpRelated(t *testing.T) {
 			"<Space>la": "", ":": "/", "%": "", "r": "", "dd": "d c y p P D X :delete", ">": "<", "w": "W b e",
 			"u": "U .", "<C-o>": "<C-i> <C-^> :jumps", "an": "in aa ia",
 		} {
-			if got := fieldText(h.e.helpEntries(word)[0], "関連"); got != want {
+			if got := fieldText(h.e.here().helpEntries(word)[0], "関連"); got != want {
 				t.Errorf(":help %s の関連 = %q, want %q", word, got, want)
 			}
 		}
@@ -697,7 +697,7 @@ func TestHelpKeyWords(t *testing.T) {
 		{"<esc>", "<Esc>"},
 	} {
 		h.e.do(func() {
-			err := h.e.openHelp(tt.word)
+			err := h.e.here().openHelp(tt.word)
 			if tt.title == "" {
 				if want := "E149: " + tt.word + " のヘルプがありません（割り当てのあるキーの一覧に無いキーです）"; err == nil || err.Error() != want {
 					t.Errorf(":help %s: %v, want %q", tt.word, err, want)
@@ -713,18 +713,18 @@ func TestHelpKeyWords(t *testing.T) {
 		// 働きのあるキーと、キーとは読めない 1 文字には、「無いキー」と書かない。
 		// gt は、割り当てが無いのに、文書の注記へ着くと、割り当てがあるように読める（PR #780 の 3 回目のレビューの推奨 2）。
 		for _, w := range []string{"<C-c>", "式", "あ", "gt", "gT"} {
-			if err := h.e.openHelp(w); err == nil || err.Error() != "E149: "+w+" のヘルプがありません" {
+			if err := h.e.here().openHelp(w); err == nil || err.Error() != "E149: "+w+" のヘルプがありません" {
 				t.Errorf(":help %s: %v", w, err)
 			}
 		}
 		// 節の中の、キーを書いた行にカーソルを置く。
-		if err := h.e.openHelp("<C-g>"); err != nil {
+		if err := h.e.here().openHelp("<C-g>"); err != nil {
 			t.Fatal(err)
 		}
 		if l := h.cur().buf.Line(h.cur().state.Cursor().Line); !strings.Contains(l, "<C-g>") {
 			t.Errorf(":help <C-g> の行 = %q", l)
 		}
-		p, _ := h.e.helpPage("<")
+		p, _ := h.e.here().helpPage("<")
 		if text := pageText(p, 76); strings.Contains(text, "<lt>") || !strings.HasPrefix(text, "<  ") {
 			t.Errorf(":help <:\n%s", text)
 		}
@@ -811,14 +811,14 @@ func TestHelpWordMarks(t *testing.T) {
 			ids[x.Manifest.ID] = true
 		}
 		for _, key := range []string{"za", "zc", "zo", "zC", "zO", "zM", "zR"} {
-			if got := fieldText(h.e.helpEntries(key)[0], "詳しく"); !slices.Contains(strings.Fields(got), "折りたたみ") {
+			if got := fieldText(h.e.here().helpEntries(key)[0], "詳しく"); !slices.Contains(strings.Fields(got), "折りたたみ") {
 				t.Errorf(":help %s の「詳しく」= %q", key, got)
 			}
 		}
 		words := h.e.listHelpWords()
 		for m := range s.marks {
 			prefix, wild := strings.CutSuffix(m, "*")
-			ok := ids[m] || !wild && len(h.e.helpEntries(m)) > 0
+			ok := ids[m] || !wild && len(h.e.here().helpEntries(m)) > 0
 			for _, w := range words {
 				ok = ok || wild && strings.HasPrefix(w.Word, prefix)
 			}
@@ -849,17 +849,17 @@ func TestHelpFallback(t *testing.T) {
 		d := h.e.helpSource().usage
 		for i, p := range d.parsed {
 			for _, w := range p.spans {
-				if _, ok := h.e.helpPage(w); !ok && w != "" && !h.e.keyWord(w) {
+				if _, ok := h.e.here().helpPage(w); !ok && w != "" && !h.e.keyWord(w) {
 					t.Errorf("%d 行目の %q を引けない", i+1, w)
 				}
 			}
 		}
 		for i := range d.headings {
-			if p, ok := h.e.helpPage(d.title(i)); !ok || p.doc != nil && !strings.Contains(p.title, d.title(i)) {
+			if p, ok := h.e.here().helpPage(d.title(i)); !ok || p.doc != nil && !strings.Contains(p.title, d.title(i)) {
 				t.Errorf("節 %q を引けない（%+v）", d.title(i), p)
 			}
 		}
-		if p, ok := h.e.helpPage("zzzz"); ok {
+		if p, ok := h.e.here().helpPage("zzzz"); ok {
 			t.Errorf("zzzz = %+v", p)
 		}
 	})
@@ -1056,7 +1056,7 @@ func TestHelpResize(t *testing.T) {
 	resize := func(width int) {
 		h.e.do(func() {
 			h.e.setSize(width, 20)
-			h.e.syncHelp()
+			h.e.here().syncHelp()
 		})
 	}
 	h.keys(":help 長い行の折り返し<CR>/構文の色<CR>")
@@ -1206,7 +1206,7 @@ func TestHelpNoteRepeats(t *testing.T) {
 			"<Space>la": "コードアクション（標準の LSP の拡張機能はまだ引き受けない）",
 			"gj":        "回数があれば、その数の見た目の行だけ下へ",
 		} {
-			if got := fieldText(h.e.helpEntries(word)[0], "補足"); got != want {
+			if got := fieldText(h.e.here().helpEntries(word)[0], "補足"); got != want {
 				t.Errorf(":help %s の補足 = %q, want %q", word, got, want)
 			}
 		}
@@ -1250,7 +1250,7 @@ func BenchmarkHelpPage(b *testing.B) {
 	e.helpSource()
 	words := []string{"dd", "ciw", ":w", "lineWrap.enabled", "undo", "<Space>l"}
 	for i := 0; b.Loop(); i++ {
-		p, _ := e.helpPage(words[i%len(words)])
+		p, _ := e.here().helpPage(words[i%len(words)])
 		p.layout(76)
 	}
 }

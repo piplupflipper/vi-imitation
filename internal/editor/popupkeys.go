@@ -125,7 +125,7 @@ func (e *Editor) floatKey(f *floatState, k editcmd.Key, insert bool) (bool, []ed
 		}
 	}
 	if f.help != nil {
-		if done, held := e.helpKey(f, k); done || len(held) > 0 {
+		if done, held := e.here().helpKey(f, k); done || len(held) > 0 {
 			return done, held
 		}
 	}
@@ -174,7 +174,7 @@ func (e *Editor) finderKey(f *floatState, k editcmd.Key, insert bool) bool {
 		if replaying {
 			// 再生中は、選んで拡張機能が処理し終えるまで再生を止める（finderreplay.go。#676）。止めないと、続くキーが
 			// 答えた一覧の届く前の入力の行に入るか、拡張機能が開く前の位置で働く。再生でなければ待たない。
-			f.keyErr = e.startSelectReplay(f)
+			f.keyErr = e.here().startSelectReplay(f)
 		}
 		// 再生中は、今の入力に答えていても、拡張機能がまだ候補を足している途中の一覧なら（空でなくても）、足し終えるのを待つ。
 		// 途中の一覧の項目を選ぶと、足し終えた後の並びと違う項目を選びうるためである（PR #694 の再レビューの推奨 2）。

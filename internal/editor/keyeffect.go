@@ -32,13 +32,11 @@ type keyVia struct {
 	LHS, RHS []editcmd.Key
 }
 
-// keyEffects は、判定の材料を返す。
+// keyEffects は、判定の材料を返す。どの client でも同じ設定から作るので、client の展開の状態（viewFields.remap）は使わない。
 func (e *Editor) keyEffects() *keyEffects {
 	if e.effects == nil {
-		t := &keyEffects{remap: e.remap, current: e.keymap, defaults: e.keymap.Defaults()}
-		if t.remap == nil {
-			t.remap = &remapper{}
-		}
+		remap, _ := newRemapper(e.cfg.Keymap, e.leader, e.keymap) // 設定の誤りは、最初の client を作るときに知らせた（New）
+		t := &keyEffects{remap: remap, current: e.keymap, defaults: e.keymap.Defaults()}
 		t.rows, t.parser = t.collectRows(), t.parserRows()
 		e.effects = t
 	}

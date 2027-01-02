@@ -55,7 +55,7 @@ func (e *Editor) windowMoved(w *windowWait, res *ext.CommandExecuteResult) {
 	if c.windowWait != w {
 		e.withView(c, func(e session) { // 利用者は操作を続けている。拡張機能の editor/open と同じ扱いにする
 			if err := move(e); err != nil {
-				e.showError(w.fallback(err))
+				e.showError(w.fallback(e, err))
 			}
 		})
 		return
@@ -66,7 +66,7 @@ func (e *Editor) windowMoved(w *windowWait, res *ext.CommandExecuteResult) {
 	err := move(e.here())
 	e.keyActions--
 	if err != nil {
-		e.dropForWindow(w, w.ext, w.fallback(err), true)
+		e.dropForWindow(w, w.ext, w.fallback(e.here(), err), true)
 		return
 	}
 	if e.asksClient(c) || !e.dropTyped(w) && !w.any() {

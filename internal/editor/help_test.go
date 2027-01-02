@@ -366,7 +366,7 @@ func TestKeyListInMacro(t *testing.T) {
 // helpHead は、語 word の説明の画面の最初の説明の、種類と 1 行の説明（記号を外したもの）を返す。説明の画面が無ければ空である。
 func (h *harness) helpHead(word string) (kind, desc string) {
 	h.e.do(func() {
-		if p, ok := h.e.helpPage(word); ok && len(p.entries) > 0 {
+		if p, ok := h.e.here().helpPage(word); ok && len(p.entries) > 0 {
 			kind, desc = p.entries[0].kind, helpPlain(p.entries[0].desc)
 		}
 	})

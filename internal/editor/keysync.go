@@ -125,7 +125,7 @@ func (e *Editor) keyReplayAnswered(c *clientView, w *replayWait, r *exthost.Quer
 	}
 	if err == nil && w.exec != nil {
 		// ファインダーで選んだキーかコマンドを、再生の残りの先頭に差し込む（finderreplay.go）。
-		rest, err = e.selectedReplayRest(w)
+		rest, err = e.here().selectedReplayRest(w)
 		if err != nil {
 			rest = w.rest
 		}

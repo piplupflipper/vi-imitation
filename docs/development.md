@@ -87,7 +87,7 @@ make check   # 整形の検査、型チェック、リント、テストをま�
 | `make lint` | golangci-lint の実行。設定は [.golangci.yml](../.golangci.yml) |
 | `make test` | テストの実行（データ競合の検出つき） |
 | `make tidy-check` | `go.mod` と `go.sum` の検査。整理済みでなければ失敗 |
-| `make session-check` | `internal/editor` の、受け手が `session` のメソッドの検査。読み込んでいる client に依存する処理を新しく使えば失敗 |
+| `make session-check` | `internal/editor` の、受け手が `session` のメソッドの検査。読み込んでいる client か操作中の client に依存する処理を新しく使えば失敗 |
 | `make vuln` | 依存ライブラリの既知の脆弱性の検査 |
 
 Go はコンパイル言語なので、型チェックはコンパイルの一部として行われる。

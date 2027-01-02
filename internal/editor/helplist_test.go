@@ -121,12 +121,12 @@ func TestHelpListFallback(t *testing.T) {
 func TestHelpContents(t *testing.T) {
 	h := start(t, Config{})
 	h.e.do(func() {
-		p, _ := h.e.helpPage("")
+		p, _ := h.e.here().helpPage("")
 		if len(p.contents) < 80 {
 			t.Errorf("contents = %d", len(p.contents))
 		}
 		for _, c := range p.contents {
-			if to, ok := h.e.pageOf(c.item.ref); !ok || to.doc == nil || !c.item.ref.whole && to.title != c.item.text {
+			if to, ok := h.e.here().pageOf(c.item.ref); !ok || to.doc == nil || !c.item.ref.whole && to.title != c.item.text {
 				t.Errorf("%s: %v %+v", c.item.text, ok, to)
 			}
 		}
@@ -321,7 +321,7 @@ func TestWantsHelpList(t *testing.T) {
 			"配色": false, "長い行の折り返し": false, "lsp": false, "LSP": false, "git": false, "dap": false, "finder": false,
 			"U": false, "u": false, "dd": false, "reg": false, "wrap": false, "目次": false, "registers.historySize": false, "L": false, "zzzz": false,
 		} {
-			if got := h.e.wantsHelpList(word); got != want {
+			if got := h.e.here().wantsHelpList(word); got != want {
 				t.Errorf("%q: %v, want %v", word, got, want)
 			}
 		}
@@ -362,7 +362,7 @@ func TestHelpListRemapped(t *testing.T) {
 			if got[word].Description != want || got[word].Kind != ext.HelpKindKey {
 				t.Errorf("%s = %+v, want %q", word, got[word], want)
 			}
-			if p, ok := h.e.listedHelpPage(word); !ok || len(p.entries) == 0 {
+			if p, ok := h.e.here().listedHelpPage(word); !ok || len(p.entries) == 0 {
 				t.Errorf("%s: 説明が無い", word)
 			}
 		}
@@ -390,7 +390,7 @@ func TestListedHelpPage(t *testing.T) {
 	h := start(t, Config{Extensions: standardManifests(t)})
 	h.e.do(func() {
 		for _, w := range h.e.helpWordList() {
-			p, ok := h.e.listedHelpPage(w.Word)
+			p, ok := h.e.here().listedHelpPage(w.Word)
 			if !ok {
 				t.Errorf("%s: 説明が無い", w.Word)
 				continue
@@ -406,7 +406,7 @@ func TestListedHelpPage(t *testing.T) {
 				t.Errorf("%s: 一覧の説明 %q, 先頭の説明 %q", w.Word, w.Description, desc)
 			}
 		}
-		if err := h.e.openListedHelp("undo", nil); err != nil {
+		if err := h.e.here().openListedHelp("undo", nil); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -497,6 +497,6 @@ func BenchmarkHelpPreview(b *testing.B) {
 	}
 	ws := e.helpWordList()
 	for i := 0; b.Loop(); i++ {
-		e.helpPreview(ws[i%len(ws)].Word, 106)
+		e.here().helpPreview(ws[i%len(ws)].Word, 106)
 	}
 }

@@ -350,7 +350,7 @@ func (e *Editor) handleInput(in keyInput) {
 	e.input = in
 	defer e.typedBy(in.c)()
 	// プレビュー付きの一覧のカーソルを動かしたキーを数える（listkeystats.go。#491）。
-	if f, row := e.listKeyTarget(in); f != nil {
+	if f, row := e.here().listKeyTarget(in); f != nil {
 		defer e.noteListKey(f, row, in)
 	}
 	// この client の前の選択への editor/execute は、次のキーを打った時点で無効にする（list.go の revokeExecute）。
@@ -563,7 +563,7 @@ func (e *Editor) handleKey(k editcmd.Key) {
 	// 利用者がコマンドラインで打ったキー（:acp.prompt ...<CR> の <CR>）かを覚える。afterKey が、拡張機能のコマンドの後に
 	// 記録した問いを出してよいかを決めるのに使う。キーマップの展開で入ったコマンドラインは、利用者のキーがノーマルモードなので数えない。
 	e.keyOutcome.fromCmdline = e.cur.state.Mode() == command.ModeCommandLine
-	if e.helpTyped(k) {
+	if e.here().helpTyped(k) {
 		e.feedMapped([]remapKey{{key: k}})
 		return
 	}
@@ -895,8 +895,8 @@ func (e *Editor) feedKey(k editcmd.Key) bool {
 // mapMode は、利用者のキーマップを引くモードを返す。
 // ノーマルモードとビジュアルモードでは、コマンドの最初のキーでだけ引く。回数とレジスター（3、"a）の後は引き（#634）、
 // オペレーターの後と、キーの列か文字の引数の途中（d、g、f の後など）では引かない。
-func (e *Editor) mapMode() mapMode {
-	st := e.cur.state
+func (v *viewFields) mapMode() mapMode {
+	st := v.cur.state
 	first, _ := st.AwaitsCommand()
 	switch st.Mode() {
 	case command.ModeNormal:

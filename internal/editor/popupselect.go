@@ -32,9 +32,9 @@ func (e *Editor) selectFloat(f *floatState) {
 	if f.kind == floatFinder {
 		// 一覧が空でも送る（Item は空）。入力の中身で何かをする拡張機能（入力をそのまま検索に使うなど）のためである。
 		p := ext.ViewSelectParams{View: ext.ViewID(f.id), Item: floatItem(f), Input: f.bs.buf.Line(0), Selection: e.selectionFor(f)}
-		if w := e.selectWaitOf(f); w != nil {
+		if w := e.here().selectWaitOf(f); w != nil {
 			// 再生中の <CR>（finderKey）。view/selectSync を送り、応答を待ってから再生を続ける（finderreplay.go。#676）。
-			e.sendSelectReplay(w, f, p)
+			e.here().sendSelectReplay(w, f, p)
 			return
 		}
 		e.notifyView(f, ext.MethodViewSelect, p)
@@ -56,14 +56,14 @@ func (e *Editor) selectFloat(f *floatState) {
 	}
 	if f.onSelect != nil {
 		f.landed = true
-		f.onSelect(row)
+		f.onSelect(e.here(), row)
 		return
 	}
 	p := ext.ViewSelectParams{View: ext.ViewID(f.id), Item: r.id, Selection: e.selectionFor(f), Child: f.child}
 	if f.ext != "" && !f.replyPending && f.bs.state.Replaying() {
 		// 再生中は、ファインダーと同じく view/selectSync を送り、応答を待ってから再生を続ける（finderreplay.go。#697）。
-		f.keyErr = e.startSelectReplay(f)
-		e.sendSelectReplay(e.view.replay, f, p)
+		f.keyErr = e.here().startSelectReplay(f)
+		e.here().sendSelectReplay(e.view.replay, f, p)
 	} else {
 		e.notifyView(f, ext.MethodViewSelect, p)
 		e.closeSelected(f)
@@ -98,7 +98,7 @@ func (e *Editor) selectionFor(f *floatState) uint64 {
 	if f.ext == "" {
 		return 0
 	}
-	n := e.grantExecute(f.ext)
+	n := e.here().grantExecute(f.ext)
 	g := e.execGrants.byExt[f.ext]
 	g.helpBack = f.helpBack
 	e.execGrants.byExt[f.ext] = g

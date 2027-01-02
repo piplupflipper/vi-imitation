@@ -44,12 +44,12 @@ func (x *extQuery) helpListAction(ref editcmd.Ref, b *buffer.Buffer, q command.A
 	}
 	word := strings.TrimSpace(q.Text)
 	owner, ok := x.e.exCommands[finderHelpCommand]
-	if !ok || !x.e.wantsHelpList(word) {
+	if !ok || !x.e.here().wantsHelpList(word) {
 		return tx, false, nil
 	}
 	if !info.Replaying {
-		if err = x.e.startHelpWait(x.bs, b, owner, word, q.Cursor); err != nil {
-			x.e.noteHelpListFailed(word, err)
+		if err = x.e.here().startHelpWait(x.bs, b, owner, word, q.Cursor); err != nil {
+			x.e.here().noteHelpListFailed(word, err)
 			return tx, false, nil
 		}
 		return buffer.Transaction{BaseVersion: b.Version()}, true, nil
@@ -58,7 +58,7 @@ func (x *extQuery) helpListAction(ref editcmd.Ref, b *buffer.Buffer, q command.A
 		Buffer: x.bs.id, Version: ext.Version(b.Version()), ID: finderHelpCommand,
 		Cursor: toExtPos(q.Cursor), Args: commandArgs(command.ActionQuery{Text: word}), Sync: true,
 	}
-	back := x.e.helpTrail()
+	back := x.e.here().helpTrail()
 	tx, err = x.invokeResult(editcmd.Ref{ID: finderHelpCommand, Extension: owner}, ext.MethodCommandExecute, p, b, q, info)
 	switch {
 	case errors.Is(err, command.ErrQueryPending):
@@ -69,12 +69,12 @@ func (x *extQuery) helpListAction(ref editcmd.Ref, b *buffer.Buffer, q command.A
 	case err == nil:
 		err = errors.New("拡張機能が一覧を開きませんでした")
 	}
-	x.e.noteHelpListFailed(word, err)
+	x.e.here().noteHelpListFailed(word, err)
 	return buffer.Transaction{}, false, nil
 }
 
 // noteHelpListFailed は、語 word の一覧を開けなかった理由 err をログに書き、代わりに目次を出すなら、そのことをメッセージの行で知らせる。
-func (e *Editor) noteHelpListFailed(word string, err error) {
+func (e session) noteHelpListFailed(word string, err error) {
 	e.log.Warn("ヘルプの語の一覧を開けない", "word", word, "err", err)
 	if word == "" {
 		e.message = ui.Message{Text: "語の一覧（" + finderHelpCommand + "）を開けないので、目次を出しました", Level: ui.MessageWarning}
@@ -91,7 +91,7 @@ func (e *Editor) noteHelpListFailed(word string, err error) {
 //   - 残りは、その語で絞り込んで候補があれば開く。見出しや本文の一部に含まれるだけの語（close、「保存」に対する
 //     「権限の足りないファイルの保存」）では、無関係な節を開くより、一覧から選べるほうがよい。節も一覧に並ぶ
 //   - 候補が無ければ開かない。文書の中に書いてある語（registers.historySize）は、その節を開く
-func (e *Editor) wantsHelpList(word string) bool {
+func (e session) wantsHelpList(word string) bool {
 	if word == "" {
 		return true
 	}
@@ -112,7 +112,7 @@ func (e *Editor) wantsHelpList(word string) bool {
 }
 
 // helpNamed は、語 word が、直に開く節を持つ名前（節の印の語、節の名前、文書に説明のある拡張機能の ID）であるかを返す。
-func (e *Editor) helpNamed(word string) bool {
+func (e session) helpNamed(word string) bool {
 	s := e.helpSource()
 	if _, ok := s.usage.headingNamed(word); ok || len(s.marks[word]) > 0 {
 		return true
@@ -171,7 +171,7 @@ func (e *Editor) helpWordList() []ext.ListHelpWord {
 // 一覧で操作の ID を選んだとき（undo）に、同じ名前の設定やコマンドの説明が先に出て、一覧の説明と食い違うことが無いようにする。
 //
 // req: FR-462
-func (e *Editor) listedHelpPage(word string) (*helpPage, bool) {
+func (e session) listedHelpPage(word string) (*helpPage, bool) {
 	p, ok := e.helpPage(word)
 	if !ok || len(p.entries) < 2 {
 		return p, ok
@@ -192,7 +192,7 @@ func (e *Editor) listedHelpPage(word string) (*helpPage, bool) {
 // back は、一覧をヘルプの中から開いたときの、見ていたところの並びで、<C-o> で戻れるようにする。
 //
 // req: FR-460
-func (e *Editor) openListedHelp(word string, back []helpVisit) error {
+func (e session) openListedHelp(word string, back []helpVisit) error {
 	p, ok := e.listedHelpPage(word)
 	if !ok {
 		return e.openHelp(word)
@@ -207,7 +207,7 @@ func (e *Editor) openListedHelp(word string, back []helpVisit) error {
 // helpPreview は、一覧の項目のヘルプの語 word の説明を、幅 width のプレビューの中身にする。
 //
 // req: FR-462
-func (e *Editor) helpPreview(word string, width int) previewContent {
+func (e session) helpPreview(word string, width int) previewContent {
 	p, ok := e.listedHelpPage(word)
 	if !ok {
 		return previewContent{note: word + " のヘルプがありません", line: -1}

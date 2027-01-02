@@ -21,7 +21,7 @@ const helpOpening = "ヘルプの語の一覧を開いています（<Esc> で�
 const helpListTitle = "ヘルプ"
 
 // startHelpWait は、拡張機能 owner に、語 word の一覧を頼み、窓が出るのを待ち始める。頼めなければ誤りを返す。
-func (e *Editor) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word string, cursor buffer.Position) error {
+func (e session) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word string, cursor buffer.Position) error {
 	e.syncChanges(bs, bs.state.PendingChanges())
 	back := e.helpTrail()
 	return e.startWindowWait(&windowWait{
@@ -31,7 +31,7 @@ func (e *Editor) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word st
 			return c.Kind == ext.ViewFinder && c.Text == word && strings.HasPrefix(c.Title, helpListTitle)
 		},
 		opened: func(f *floatState) { f.helpBack = back },
-		fallback: func(err error) error {
+		fallback: func(e session, err error) error {
 			e.noteHelpListFailed(word, err)
 			return e.openHelp(word)
 		},
@@ -41,8 +41,8 @@ func (e *Editor) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word st
 	})
 }
 
-// helpTrail は、読み込んでいる client がヘルプの窓を出していれば、一覧から選んだ後に戻れるように、見ていたところの並びを返す。
-func (e *Editor) helpTrail() []helpVisit {
+// helpTrail は、対象の client がヘルプの窓を出していれば、一覧から選んだ後に戻れるように、見ていたところの並びを返す。
+func (e session) helpTrail() []helpVisit {
 	f := e.helpFloat()
 	if f == nil {
 		return nil
