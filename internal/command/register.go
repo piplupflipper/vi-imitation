@@ -105,9 +105,7 @@ func (c RegisterConfig) deleteToHistory() bool {
 // 「上限を超えた無名のレジスター」として 1 つだけ持つ。その間は、無名のレジスターはそれを読む。次に履歴に積むと捨てる（FR-53）。
 //
 // 履歴のスライスは古い順に並べ、積むときは末尾に足し、上限を超えたら先頭を捨てる（積むたびに全体を写さない）。
-// 積むとき、置き換えるとき、Promote はその場で配列を書き換えるので、TakeOver は履歴の配列を複製して State の間で共有しない。
-// 切り替えの前の State にも、保留した拡張機能の結果（ApplyDeferred）が書き込みうるためである。
-// Registers を値で写すときは、同じ理由で history を複製する。
+// 積むとき、置き換えるとき、Promote はその場で配列を書き換えるので、Registers を値で写すとき（Shared.clone）は history を複製する。
 //
 // req: FR-04
 type Registers struct {

@@ -470,7 +470,7 @@ func TestSetHistoriesUnique(t *testing.T) {
 	}
 }
 
-// 履歴は TakeOverShared で引き継ぎ、引き継いだ後に片方で積んでも、もう片方の並びは変わらない（配列を共有しない）。
+// 履歴は TakeOverShared で引き継ぎ、引き継いだ後に片方で積むと、もう片方でも同じ並びになる（Shared を共有する）。
 //
 // req: FR-447
 func TestHistoryTakeOver(t *testing.T) {
@@ -478,7 +478,7 @@ func TestHistoryTakeOver(t *testing.T) {
 	addHistory(t, a, ':', "one", "two")
 	b.TakeOverShared(a)
 	addHistory(t, b, ':', "one")
-	if got, want := histTexts(a, ':'), []string{"one", "two"}; !slices.Equal(got, want) {
+	if got, want := histTexts(a, ':'), []string{"two", "one"}; !slices.Equal(got, want) {
 		t.Errorf("引き継いだ元 = %q, want %q", got, want)
 	}
 	if got, want := histTexts(b, ':'), []string{"two", "one"}; !slices.Equal(got, want) {
@@ -486,5 +486,45 @@ func TestHistoryTakeOver(t *testing.T) {
 	}
 	if got := lineAfter(b, ":<Up><Up>"); got != "two" {
 		t.Errorf("引き継いだ先の <Up> = %q", got)
+	}
+}
+
+// DetachShared の間の書き込みは、同じ Shared を指す別の State の、レジスターと入力の履歴を変えない。
+// 元へ戻すと捨て、その間に別の State が書いた値を読む。
+//
+// req: FR-18, FR-51
+func TestDetachShared(t *testing.T) {
+	a, b := setup(t, "|a1 a2 a3"), setup(t, "|b1 b2 b3")
+	feedKeys(a, "ywwyw")
+	addHistory(t, a, ':', "one", "two")
+	b.TakeOverShared(a)
+	regs := func(s *State) []string {
+		var out []string
+		for _, r := range s.Registers().History() {
+			out = append(out, r.Text)
+		}
+		return out
+	}
+
+	restore := a.DetachShared()
+	feedKeys(a, "dw")
+	addHistory(t, a, ':', "one")
+	if got, want := regs(a), []string{"a2 ", "a2 ", "a1 "}; !slices.Equal(got, want) {
+		t.Errorf("差し替えの間の a のレジスターの履歴 = %q, want %q", got, want)
+	}
+	if got, want := regs(b), []string{"a2 ", "a1 "}; !slices.Equal(got, want) {
+		t.Errorf("差し替えの間の b のレジスターの履歴 = %q, want %q", got, want)
+	}
+	if got, want := histTexts(b, ':'), []string{"one", "two"}; !slices.Equal(got, want) {
+		t.Errorf("差し替えの間の b の入力の履歴 = %q, want %q", got, want)
+	}
+
+	feedKeys(b, "x")
+	restore()
+	if got, want := regs(a), []string{"b", "a2 ", "a1 "}; !slices.Equal(got, want) {
+		t.Errorf("戻した後の a のレジスターの履歴 = %q, want %q", got, want)
+	}
+	if got, want := histTexts(a, ':'), []string{"one", "two"}; !slices.Equal(got, want) {
+		t.Errorf("戻した後の a の入力の履歴 = %q, want %q", got, want)
 	}
 }

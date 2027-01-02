@@ -10,8 +10,8 @@ import (
 
 // コマンドライン（:）と検索（/、?）の入力の履歴（FR-446〜FR-448）。
 //
-// 履歴は State に持たせ、レジスターと同じく TakeOverShared で、カーソルのあるバッファの State と、キーを打つ client の State へ
-// 引き継ぐ（server 全体で 1 つ。FR-58 のレジスターと同じ）。internal/editor に持たせないのは、マクロに記録した :<Up><CR> を
+// 履歴は、レジスターと同じく Shared に持たせ、全ての State が同じものを読み書きする（server 全体で 1 つ。FR-58 のレジスターと同じ）。
+// internal/editor に持たせないのは、マクロに記録した :<Up><CR> を
 // 再生するときに、再生が State の中だけで進む（playKeys）ためである。再生の <Up> は、再生の時点の履歴を引く。
 //
 // 積む規則とたどる規則は Vim 9.1 と Neovim 0.12.5 に合わせた（#733 の表と、2026-12-21 に手元の Vim 9.1 と Neovim 0.12.5 で確かめた境界）。
@@ -40,8 +40,8 @@ var historyNow = time.Now
 
 // histories は、コマンドラインと検索の入力の履歴である。
 //
-// 2 つの並びは、どちらも古い順に並べる（最後が最も新しい）。push と trim はその場で書き換えるので、State の間で共有しない
-// （TakeOverShared は複製を渡す。レジスターの履歴と同じ）。
+// 2 つの並びは、どちらも古い順に並べる（最後が最も新しい）。push と trim はその場で書き換えるので、Shared の複製を作るときは
+// 並びも複製する（Shared.clone。レジスターの履歴と同じ）。
 // エディタを終えた後も残すとき（FR-449）は、internal/editor が State.Histories と State.SetHistories で 2 つの並びを出し入れする。
 type histories struct {
 	cmd, search []HistoryEntry
@@ -104,7 +104,7 @@ func (h histories) clone() histories {
 
 // histWalk は、入力している 1 行の、<Up> と <Down> でたどっている状態である。入力を始めるたびに作り直す（beginHistory）。
 //
-// 並びは、入力している間にも、別の client が積んで替わりうる（キーを打つ client が替わるたびの TakeOverShared）。
+// 並びは、入力している間にも、別の client が積んで替わりうる（Shared を client の間で共有する）。
 // このため、打った行にいることを並びの長さで表さず（recalled が false）、呼び出した行にいるときは、位置と一緒にその行の中身を持ち、
 // たどる前に今の並びの中で位置を引き直す（walkStart）。入力の途中に積まれた行も、最も新しい行としてたどれる。
 type histWalk struct {

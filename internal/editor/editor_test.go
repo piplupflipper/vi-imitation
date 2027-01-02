@@ -762,7 +762,7 @@ func TestReplaySwitchesBuffer(t *testing.T) {
 }
 
 // バッファを切り替えた後に、切り替える前のバッファで期限 0 の結果を適用しても、今のバッファのレジスターの履歴は変わらない
-// （TakeOver が履歴の配列を複製する。PR #166 の再レビューの再現）。
+// （applyDeferred が、適用の間だけレジスターを複製に差し替える。PR #166 の再レビューの再現）。
 //
 // req: FR-51
 func TestDeferredAfterSwitchKeepsHistory(t *testing.T) {

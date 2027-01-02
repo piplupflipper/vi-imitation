@@ -23,6 +23,7 @@ import (
 //
 // コマンド steps.do は、引数の空白で区切った操作を順に行ってから応答する。steps.arm は、引数の操作を、次のどれかで行うものとして覚える。
 // popupKeys の zt（steps.key。再生中は view/keySync）、項目の選択（再生中は view/selectSync）、<Space>r（steps.run）である。
+// テキストオブジェクトの iz（steps.line）は、行の中身の範囲を、hold の後に答える。
 // 操作は次のとおりである。
 //
 //   - popup=<部品>、pane=<部品>: fakePopup の部品を、中央のポップアップか、分割したペインに出す
@@ -118,6 +119,13 @@ func runFakeSteps() int {
 		armed.Store(&steps)
 		return ext.CommandExecuteResult{OK: true}, nil
 	})
+	s.TextObjectAsync("steps.line", func(_ context.Context, b *server.Buffer, p *ext.TextObjectResolveParams, reply func(ext.TextObjectResolveResult, error)) {
+		r := ext.TextObjectResolveResult{OK: true, Version: p.Version, Range: lineRange(b, p.Cursor.Line)}
+		go func() {
+			do("hold")
+			reply(r, nil)
+		}()
+	})
 	if err := s.Run(ctx); err != nil {
 		return 1
 	}
@@ -134,11 +142,15 @@ func fakeStepsSpec(t *testing.T) exthost.Spec {
 	return exthost.Spec{Dir: t.TempDir(), Manifest: ext.Manifest{
 		ID: "steps", Command: exe, Args: []string{fakeExtFlag, fakeSteps},
 		Activation: []ext.Activation{
-			{On: ext.ActivationCommand, ID: "steps.do"}, {On: ext.ActivationCommand, ID: "steps.arm"}, {On: ext.ActivationCommand, ID: "steps.run"},
+			{On: ext.ActivationCommand, ID: "steps.do"},
+			{On: ext.ActivationCommand, ID: "steps.arm"},
+			{On: ext.ActivationCommand, ID: "steps.run"},
+			{On: ext.ActivationTextObject, ID: "steps.line"},
 		},
 		Contributes: ext.Contributes{
-			Commands:  []ext.Contribution{{ID: "steps.do"}, {ID: "steps.arm"}, {ID: "steps.run", Keys: "<Space>r"}},
-			PopupKeys: []ext.Contribution{{ID: "steps.key", Keys: "zt", Sync: true}},
+			Commands:    []ext.Contribution{{ID: "steps.do"}, {ID: "steps.arm"}, {ID: "steps.run", Keys: "<Space>r"}},
+			TextObjects: []ext.Contribution{{ID: "steps.line", Keys: "iz"}},
+			PopupKeys:   []ext.Contribution{{ID: "steps.key", Keys: "zt", Sync: true}},
 		},
 	}}
 }

@@ -2,7 +2,8 @@
 // （基本設計 2 章、3 章）。
 //
 // 編集の状態（バッファ、カーソル、望みの列、モード、レジスター、ドットリピートとマクロの記録、直前の f の検索、Ex の状態）は
-// State 1 つにまとめる。State はイベントループの goroutine 1 つだけが触る前提で、排他制御をしない（基本設計 2.1）。
+// State にまとめる。このうち、レジスターと、コマンドラインと検索の入力の履歴は Shared に置き、全ての State が同じ Shared を指す。
+// State と Shared はイベントループの goroutine 1 つだけが触る前提で、排他制御をしない（基本設計 2.1）。
 // 端末にも拡張機能のプロセスにも依存しない。拡張機能への問い合わせは Extensions を通して呼び出し側が差し込む。
 //
 // # 使い方
@@ -139,6 +140,10 @@ type Yanked struct {
 // State は、1 つのバッファを編集する状態である。
 // ゼロ値は使わず、New で作る。
 type State struct {
+	// Shared は、エディタ全体に 1 つの値（レジスターと、入力の履歴）である。nil にならない。
+	// ほかの State と同じものを指す（TakeOverShared）。
+	*Shared
+
 	// Columns は、望みの列の数え方である。nil なら target.CharColumns を使う。
 	// 表示幅で数える実装（internal/ui）は、呼び出し側が差し込む。
 	Columns target.Columns
@@ -203,9 +208,8 @@ type State struct {
 	// scrollAmountRows は、決めたときの表示領域の行数で、表示領域の行数が変わったら決めていないとして扱う（halfAmount）。
 	scrollAmount, scrollAmountRows int
 
-	parser    KeyParser
-	registers Registers
-	lastFind  target.Find
+	parser   KeyParser
+	lastFind target.Find
 
 	// res は、処理中の Feed などの結果を溜める。
 	res Result
@@ -232,8 +236,6 @@ type State struct {
 	insert      insertState
 	visual      visualState
 	cmdline     []rune
-	// hist は、コマンドラインと検索の入力の履歴である（cmdhistory.go。FR-446）。TakeOverShared で引き継ぐ。
-	hist histories
 	// walk は、入力している行の、履歴をたどる状態である（cmdhistory.go。FR-447）。引き継がない。
 	walk histWalk
 	// keyMapped は、処理しているキーが、利用者のキーマップの展開から入ったキーかである（SetKeyMapped）。
@@ -300,8 +302,9 @@ type KeyParser interface {
 // New は、バッファ b を編集する State を、ノーマルモード、カーソルは先頭で作る。
 // p は、キーを解釈する口である（ふつうは input.NewParser に、拡張機能の操作を足したキーマップを渡したもの）。
 // マクロの再生も p を通すので、p は State 専用のものを渡す。
+// エディタ全体に 1 つの値（Shared）は、空の専用のものを持つ。ほかの State と同じものにするには、TakeOver か TakeOverShared を呼ぶ。
 func New(b *buffer.Buffer, p KeyParser) *State {
-	s := &State{buf: b, parser: p}
+	s := &State{Shared: &Shared{}, buf: b, parser: p}
 	s.Ex.Mark = s.mark
 	s.Ex.ClosedFold = s.closedFoldInEx
 	return s

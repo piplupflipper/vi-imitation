@@ -195,9 +195,16 @@ tmux の `set-clipboard on` で受けると、`li�kDx^[` になった（2026-1
 #### client の間のレジスターの共有
 
 レジスターとその履歴は、同じ server の全ての client で共有する（FR-04、FR-58）。
-`Registers` は、カーソルのあるバッファの `command.State` が持つ。
-キーを打つ client が替わると、`internal/editor` の `Editor.useClient` が、最後に使った `State` から、`State.TakeOverShared` でレジスターを引き継ぐ。
+`Registers` は、コマンドラインと検索の入力の履歴と一緒に、`command.Shared` が持つ。
+各バッファの `command.State` は、値を複製せず、同じ `Shared` を指す。
+キーを打つ client が替わると、`internal/editor` の `Editor.useClient` が `State.TakeOverShared` を呼び、最後に使った `State` と同じ `Shared` を指させる。
 `State.TakeOverShared` は、バッファの切り替えの引き継ぎ（`State.TakeOver`）のうち、マクロの記録を除いたものを引き継ぐ。
+ドットリピートの対象、直前の検索、直前の `f` などは、`Shared` に置かず、`State` から `State` へ複製する。
+マクロの再生と期限 0 で保留した操作が、これらの値を途中の作業にも使うので、共有すると、待つ間に別の client が打ったキーの値が混ざるためである。
+
+期限 0 の問い合わせの結果（FR-18）は、問い合わせた client が別のバッファへ移った後に届くことがある。
+このとき本体は、元のバッファの本文だけを変え、消した文字列をレジスターに残さない（`State.DetachShared`）。
+残すと、移った先のバッファで次に打つ `p` が、そのバッファでヤンクした文字列でなく、元のバッファから消した文字列を貼るためである。
 
 `:registers` の一覧は、client ごとの浮かべた窓（`internal/editor` の `regListState`）に出る。
 
