@@ -47,7 +47,7 @@ func (sc heldScene) run(t *testing.T, shell bool) {
 	h.keys(sc.before)
 	h.settle()
 	set := func(name rune, keys string) {
-		h.e.do(func() { h.cur().state.Registers().Set(name, command.Register{Text: keys}) })
+		h.e.do(func() { h.e.shared.Registers().Set(name, command.Register{Text: keys}) })
 	}
 	set('a', strings.ReplaceAll(sc.macro, "WAIT", wait))
 	set('b', "dd")
@@ -96,7 +96,28 @@ func (sc heldScene) run(t *testing.T, shell bool) {
 	}
 }
 
-// 再生の待ちが終わるか止まった後の .、;、n、囲みの I、@@、直前の :s の文字列は、待つ間に B が始めた操作があれば B の値、
+// 再生の途中でキーの一覧から選んだキー（x）は、一覧のポップアップの State の処理の中で、元のタブの State が実行する（feedRow）。
+// 選んだキーの変更も再生の途中の値なので、再生の中の . はその x を、再生が終わった後の . は @a を繰り返す。
+//
+// req: FR-57, FR-90
+func TestReplayKeyListDot(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"a.txt": "abcdef\n"})
+	h := start(t, Config{WorkDir: dir}, "a.txt")
+	h.setMacro("~:keys\r/^  x \r\r.")
+	h.keys("@a")
+	h.settle()
+	if got, want := h.bufferText("a.txt"), "Adef"; got != want {
+		t.Fatalf("再生の後 = %q, want %q（message %q）", got, want, h.message())
+	}
+	h.setMacro("~")
+	h.keys(".")
+	h.settle()
+	if got, want := h.bufferText("a.txt"), "ADef"; got != want {
+		t.Errorf(". の後 = %q, want %q（message %q）", got, want, h.message())
+	}
+}
+
+// 再生の待ちが終わるか止まった後の.、;、n、囲みの I、@@、直前の :s の文字列は、待つ間に B が始めた操作があれば B の値、
 // 無ければ再生の値を使う。項目ごとに決めるので、B が f だけを打てば、. は @a のままである。
 //
 // req: FR-06, FR-19, FR-57, FR-58, FR-81
