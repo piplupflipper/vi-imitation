@@ -94,7 +94,7 @@ type Target struct {
 	Kind TargetKind
 	Ref  Ref  // TargetLine と TargetNone では空
 	Char rune // f、F、t、T のような文字の引数。<CR> は '\n'、<Tab> は '\t'。引数を取らない対象では 0
-	// Pattern は、検索のモーション（/ と ?）のパターンである。Parser は埋めない。
+	// Pattern は、パターンを取るモーション（/ と ?。宣言の Args が PatternArg のもの）のパターンである。Parser は埋めない。
 	// 空のまま実行すると、internal/command がコマンドラインでパターンを受け取り、<CR> の時点で埋めてから実行する。
 	// ドットリピートとマクロの再実行では、埋めた値で同じパターンを検索し直す（d/foo<CR> の後の . は foo を検索する）。
 	Pattern string
@@ -106,21 +106,6 @@ type Target struct {
 	SearchSteps int
 	// Surround は、囲みの文字を取るテキストオブジェクト（is と as）の、囲みの指定である。取らない対象ではゼロ値である。
 	Surround Surround
-}
-
-// SearchDelim は、対象が、パターンをコマンドラインで受け取る検索のモーション（/ と ?）なら、コマンドラインの先頭の文字と true を返す。
-// パターンを受け取った後の値（Pattern が空でない）でも true である。
-func (t Target) SearchDelim() (delim rune, ok bool) {
-	if t.Kind != TargetMotion || !t.Ref.Builtin() {
-		return 0, false
-	}
-	switch t.Ref.ID {
-	case "search-forward":
-		return '/', true
-	case "search-backward":
-		return '?', true
-	}
-	return 0, false
 }
 
 // Command は、キーの列から解釈した編集コマンドの値である（基本設計 3 章の表）。
@@ -162,7 +147,7 @@ type Command struct {
 	Surrounds []Surround
 	// SurroundsLeft は、この操作がまだ受け取っていない囲みの文字の数である。
 	// 0 でない値は途中のもので、Parser が、入力欄で文字列を聞く囲みの文字（SurroundAsks）か、
-	// パターンをコマンドラインで受け取る対象（Target.SearchDelim。sa/ と sa?）を受け取ったときに返す。
+	// パターンをコマンドラインで受け取る対象（宣言の Args が PatternArg のモーション。sa/ と sa?）を受け取ったときに返す。
 	// 実行の側は、入力欄で受け取った文字列かパターンを入れてから Parser.Resume に渡し、残りの文字を受け取った値を実行する。
 	SurroundsLeft int
 

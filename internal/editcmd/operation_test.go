@@ -48,6 +48,11 @@ func TestTable(t *testing.T) {
 		{change(func(op *Operation) { op.ID, op.NextMode = "c", ModeInsert }), "recorded instead"},
 		{change(func(op *Operation) { op.ID, op.Modes = "c", MapInsert }), "recorded instead"},
 		{change(func(op *Operation) { op.ID, op.NextMode, op.Traits = "c", ModeInsert, Traits{Edits: EditsNone} }), "insert mode without edits"},
+		{change(func(op *Operation) { op.ID, op.Kind, op.Traits = "c", OpMotion, Traits{Edits: EditsText} }), "motion edits text"},
+		{change(func(op *Operation) { op.ID, op.Kind, op.Traits = "c", OpTextObject, Traits{Edits: EditsText} }), "text object edits text"},
+		{change(func(op *Operation) { op.ID, op.Traits.Jumps = "c", true }), "not a motion"},
+		{change(func(op *Operation) { op.ID, op.Traits.Fold = "c", FoldOpenOnLineChange+1 }), "invalid fold rule"},
+		{change(func(op *Operation) { op.ID, op.Kind, op.Traits.Fold = "c", OpOperator, FoldOpen }), "invalid fold rule"},
 		{change(func(op *Operation) { op.ID, op.Kind = "c", OpOperator }), "line description"},
 		{change(func(op *Operation) { op.ID, op.LineDescription = "c", "行" }), "line description"},
 		{change(func(op *Operation) { op.ID, op.Args = "c", CharArgs{Kind: ArgChar, N: 2} }), "invalid character arguments"},
@@ -78,7 +83,12 @@ func TestCharArgsCheck(t *testing.T) {
 		{Surrounds(0), nil},
 		{Surrounds(-1), nil},
 		{CharArgs{Kind: ArgSurround, N: 1, ByCount: true}, nil},
-		{CharArgs{Kind: ArgSurround + 1, N: 1}, nil},
+		{PatternArg('/'), []OperationKind{OpMotion}},
+		{PatternArg(0), nil},
+		{CharArgs{Kind: ArgPattern, N: 1, Delim: '/'}, nil},
+		{CharArgs{Kind: ArgChar, N: 1, Delim: '/'}, nil},
+		{CharArgs{Kind: ArgSurround, N: 1, Delim: '/'}, nil},
+		{CharArgs{Kind: ArgPattern + 1, N: 1}, nil},
 	} {
 		for _, kind := range all {
 			if err := CheckCall(kind, MapVisual&AllowedModes(kind), tt.args); (err == nil) != slices.Contains(tt.ok, kind) {

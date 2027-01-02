@@ -41,7 +41,7 @@ var testTables = []keyTable{
 		{keys: "gg", id: "first"},
 		{keys: "f", id: "find", args: editcmd.OneChar()},
 		{keys: "t", id: "till", args: editcmd.OneChar()},
-		{keys: "/", id: "search-forward"}, // ID は editcmd.Target.SearchDelim が見る
+		{keys: "/", id: "search-forward", args: editcmd.PatternArg('/')},
 	}},
 	{BindOperator, []spec{
 		{keys: "d", id: "erase", inTable: true},

@@ -60,6 +60,7 @@ type Parser struct {
 	seq         []editcmd.Key // 操作を引くために溜めているキーの列
 	opKeys      []editcmd.Key // stOperator のときのオペレーターのキーの列
 	opTakesChar bool          // オペレーターが対象の後に文字を取り、まだ受け取っていないか
+	asksPattern bool          // 対象が、実行の側がコマンドラインでパターンを受け取るモーション（/ と ?。editcmd.ArgPattern）か
 	surrounds   int           // 操作が取る囲みの文字のうち、まだ受け取っていない数
 	charFor     charFor
 
@@ -433,6 +434,8 @@ func (p *Parser) apply(b Binding) []editcmd.Result {
 		case editcmd.ArgSurround:
 			p.st, p.charFor = stChar, charTargetSurround
 			return nil
+		case editcmd.ArgPattern:
+			p.asksPattern = true
 		}
 	case BindAction:
 		p.cmd.Kind = editcmd.KindAction
@@ -463,7 +466,7 @@ func (p *Parser) complete() []editcmd.Result {
 		return nil
 	}
 	if p.surrounds > 0 {
-		if _, ok := p.cmd.Target.SearchDelim(); ok && p.cmd.Target.Pattern == "" {
+		if p.asksPattern { // Resume の後は、パターンを受け取ってあるので偽である
 			return p.finish()
 		}
 		p.st, p.charFor = stChar, charSurround

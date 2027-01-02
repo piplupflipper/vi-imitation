@@ -127,7 +127,7 @@ func opSurroundAdd(s *State, cmd editcmd.Command, rg region, o opOptions) error 
 		// 空の最後の行の iw は、終わりが前の行になることがある。閉じを開きより前に足さないように、空の範囲にする。
 		r.End = r.Start
 	}
-	if _, ok := cmd.Target.SearchDelim(); ok && r.Start == r.End {
+	if _, ok := s.patternDelim(cmd.Target); ok && r.Start == r.End {
 		return nil
 	}
 	var open, closing string

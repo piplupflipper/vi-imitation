@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
@@ -26,21 +27,24 @@ type impl struct {
 	// linewise は、ビジュアルモードだけのオペレーターを、ほかのオペレーターで表すときの、その ID である。選択を行単位にしてから、
 	// そのオペレーターとして働く（D は d。visualOperator）。operator の代わりに書く。
 	linewise string
+	// motion と textObject は、モーションとテキストオブジェクトを、バッファの上の位置と範囲に解決する関数である。
+	// 宣言と一緒に、internal/command/target が持つ（targetRows）。
+	motion     target.MotionFunc
+	textObject target.TextObjectFunc
 	// insert は、対象を取らない操作の、インサートモードの実装である。
 	insert insertFunc
 }
 
 // check は、実装が宣言の種類とモードに合わなければ誤りを返す。宣言そのものの誤りは editcmd.NewTable が確かめる。
 func (op operation) check() error {
-	action, operator := op.Kind == editcmd.OpAction, op.Kind == editcmd.OpOperator
-	linewise := op.impl.linewise != ""
+	im, action, linewise := op.impl, op.Kind == editcmd.OpAction, op.impl.linewise != ""
 	switch {
-	case op.impl.action == nil && op.impl.operator == nil && !linewise && op.impl.insert == nil:
-		return fmt.Errorf("operation %q: no implementation", op.ID)
-	case (op.impl.operator != nil) != (operator && !linewise),
-		linewise && (!operator || op.Modes != editcmd.MapVisual),
-		(op.impl.action != nil) != (action && op.Modes&(editcmd.MapNormal|editcmd.MapVisual) != 0),
-		(op.impl.insert != nil) != (action && op.Modes&editcmd.MapInsert != 0):
+	case (im.motion != nil) != (op.Kind == editcmd.OpMotion),
+		(im.textObject != nil) != (op.Kind == editcmd.OpTextObject),
+		(im.operator != nil || linewise) != (op.Kind == editcmd.OpOperator),
+		linewise && (im.operator != nil || op.Modes != editcmd.MapVisual),
+		(im.action != nil) != (action && op.Modes&(editcmd.MapNormal|editcmd.MapVisual) != 0),
+		(im.insert != nil) != (action && op.Modes&editcmd.MapInsert != 0):
 		return fmt.Errorf("operation %q: implementation does not match kind %v and modes %04b", op.ID, op.Kind, op.Modes)
 	}
 	return nil

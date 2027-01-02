@@ -99,7 +99,7 @@ func (s *State) surroundReady(cmd editcmd.Command) (ready editcmd.Command, ok bo
 		}
 	}
 	if cmd.SurroundsLeft > 0 {
-		if _, search := cmd.Target.SearchDelim(); search && len(cmd.Surrounds) == 0 {
+		if _, search := s.patternDelim(cmd.Target); search && len(cmd.Surrounds) == 0 {
 			if found, searchErr := s.searchForSurround(cmd); !found || searchErr != nil {
 				return cmd, false, searchErr
 			}

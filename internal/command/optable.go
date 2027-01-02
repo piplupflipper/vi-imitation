@@ -5,6 +5,7 @@ import (
 	"unicode"
 
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
 )
 
@@ -27,7 +28,21 @@ var (
 
 // operationRows は、このパッケージが実装を持つ操作の、宣言と実装の行を返す。NewOperations が検査して表にする。
 func operationRows() []operation {
-	return slices.Concat(editRows(), enterRows(), viewRows(), operatorRows(), insertRows())
+	motions, textObjects := targetRows()
+	return slices.Concat(motions, operatorRows(), textObjects, editRows(), enterRows(), viewRows(), insertRows())
+}
+
+// targetRows は、モーションとテキストオブジェクトの行を返す。宣言と実装は、internal/command/target が持つ。
+//
+// req: FR-02, FR-03
+func targetRows() (motions, textObjects []operation) {
+	for _, m := range target.Motions() {
+		motions = append(motions, operation{m.Operation, impl{motion: m.Func}})
+	}
+	for _, o := range target.TextObjects() {
+		textObjects = append(textObjects, operation{o.Operation, impl{textObject: o.Func}})
+	}
+	return motions, textObjects
 }
 
 // toLineEnd は、行末までの対象である（D、C、Y の d$、c$、y$）。
@@ -145,11 +160,11 @@ func editRows() []operation {
 		}, impl{action: actPutCycle(false)}},
 
 		{editcmd.Operation{
-			ID: "undo", Kind: kind, Modes: inNormal, Traits: editsText,
+			ID: "undo", Kind: kind, Modes: inNormal, Traits: editcmd.Traits{Edits: editcmd.EditsText, Fold: editcmd.FoldOpen},
 			Description: "アンドゥ",
 		}, impl{action: actUndo(false)}},
 		{editcmd.Operation{
-			ID: "redo", Kind: kind, Modes: inNormal, Traits: editsText,
+			ID: "redo", Kind: kind, Modes: inNormal, Traits: editcmd.Traits{Edits: editcmd.EditsText, Fold: editcmd.FoldOpen},
 			Description: "リドゥ",
 		}, impl{action: actUndo(true)}},
 	}
@@ -316,11 +331,11 @@ func viewRows() []operation {
 			Description: "ポップアップへフォーカスを入れる、元のタブへ戻る",
 		}, impl{action: actPopupFocus}},
 		{editcmd.Operation{
-			ID: "jump-older", Kind: kind, Modes: inNormal, Traits: keepsText,
+			ID: "jump-older", Kind: kind, Modes: inNormal, Traits: editcmd.Traits{Edits: editcmd.EditsNone, Fold: editcmd.FoldOpen},
 			Description: "ジャンプリストを戻る",
 		}, impl{action: actJump(-1)}},
 		{editcmd.Operation{
-			ID: "jump-newer", Kind: kind, Modes: inNormal, Traits: keepsText,
+			ID: "jump-newer", Kind: kind, Modes: inNormal, Traits: editcmd.Traits{Edits: editcmd.EditsNone, Fold: editcmd.FoldOpen},
 			Description: "ジャンプリストを進む",
 		}, impl{action: actJump(1)}},
 		{editcmd.Operation{

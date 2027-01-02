@@ -35,61 +35,61 @@ func mark(b *buffer.Buffer, p buffer.Position) string {
 	return strings.Join(lines, "\n")
 }
 
-// inputTable は、internal/input/builtin.go の本体の操作の表 name（builtinMotions など）から、キーの列と ID の対応を読む。
+// inputKeys は、internal/input/builtin.go の既定のキーの行（keys と id の欄を持つ複合リテラル）から、キーの列と、そのキーに割り当てた
+// 操作の ID の対応を読む。モードごとに違う操作を割り当てたキーは、ID を 2 つ以上持つ。
 //
-// internal/input は internal/command と同じ層なので、テストでも import しない（基本設計 2 章）。
-// 代わりにソースを構文解析して、表の keys と id の欄を取り出す。
-func inputTable(t *testing.T, name string) map[string]string {
+// internal/input は internal/command と同じ層なので、テストでも import しない（基本設計 2 章）。代わりにソースを構文解析する。
+func inputKeys(t *testing.T) map[string][]string {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "..", "input", "builtin.go"), nil, 0)
 	if err != nil {
 		t.Fatalf("parse internal/input/builtin.go: %v", err)
 	}
-	table := map[string]string{}
+	table := map[string][]string{}
 	ast.Inspect(file, func(n ast.Node) bool {
-		vs, ok := n.(*ast.ValueSpec)
-		if !ok || len(vs.Names) != 1 || vs.Names[0].Name != name || len(vs.Values) != 1 {
+		row, ok := n.(*ast.CompositeLit)
+		if !ok {
 			return true
 		}
-		lit, ok := vs.Values[0].(*ast.CompositeLit)
-		if !ok {
-			t.Fatalf("%s is not a composite literal", name)
-		}
-		for _, elt := range lit.Elts {
-			fields := map[string]string{}
-			row, ok := elt.(*ast.CompositeLit)
+		fields := map[string]string{}
+		for _, f := range row.Elts {
+			kv, ok := f.(*ast.KeyValueExpr)
 			if !ok {
-				t.Fatalf("%s has a row that is not a composite literal", name)
+				continue
 			}
-			for _, f := range row.Elts {
-				kv, ok := f.(*ast.KeyValueExpr)
-				if !ok {
-					continue
-				}
-				key, ok1 := kv.Key.(*ast.Ident)
-				val, ok2 := kv.Value.(*ast.BasicLit)
-				if ok1 && ok2 && val.Kind == token.STRING {
-					fields[key.Name], _ = strconv.Unquote(val.Value)
-				}
+			key, ok1 := kv.Key.(*ast.Ident)
+			val, ok2 := kv.Value.(*ast.BasicLit)
+			if ok1 && ok2 && val.Kind == token.STRING {
+				fields[key.Name], _ = strconv.Unquote(val.Value)
 			}
-			table[fields["keys"]] = fields["id"]
 		}
-		return false
+		if fields["keys"] != "" && fields["id"] != "" {
+			table[fields["keys"]] = append(table[fields["keys"]], fields["id"])
+		}
+		return true
 	})
-	if len(table) == 0 {
-		t.Fatalf("table %s not found in internal/input/builtin.go", name)
-	}
 	return table
 }
 
-// motionID は、モーションのキーの列を、internal/input の表で ID に直す。
+// lookupTextObject は、ID が id のテキストオブジェクトを解決する関数を返す。
+func lookupTextObject(id string) (TextObjectFunc, bool) {
+	i := slices.IndexFunc(textObjects, func(o TextObject) bool { return o.ID == id })
+	if i < 0 {
+		return nil, false
+	}
+	return textObjects[i].Func, true
+}
+
+// motionID は、モーションのキーの列を、internal/input の既定のキーの行で ID に直す。
 func motionID(t *testing.T, keys string) string {
 	t.Helper()
-	id, ok := inputTable(t, "builtinMotions")[keys]
-	if !ok {
-		t.Fatalf("motion %q is not in internal/input", keys)
+	for _, id := range inputKeys(t)[keys] {
+		if _, ok := LookupMotion(id); ok {
+			return id
+		}
 	}
-	return id
+	t.Fatalf("motion %q is not in internal/input", keys)
+	return ""
 }
 
 // textObjectAliases は、Vim の別名のキーを、internal/input の表にあるキーへ直す。
@@ -102,11 +102,13 @@ func textObjectID(t *testing.T, keys string) string {
 	if k, ok := textObjectAliases[keys]; ok {
 		keys = k
 	}
-	id, ok := inputTable(t, "builtinTextObjects")[keys]
-	if !ok {
-		t.Fatalf("text object %q is not in internal/input", keys)
+	for _, id := range inputKeys(t)[keys] {
+		if _, ok := lookupTextObject(id); ok {
+			return id
+		}
 	}
-	return id
+	t.Fatalf("text object %q is not in internal/input", keys)
+	return ""
 }
 
 // count は、テストの表の回数（0 は省略）を、Request の Count と CountGiven にする。
@@ -114,48 +116,36 @@ func count(n int) (int, bool) {
 	return max(n, 1), n > 0
 }
 
-// TestLookupInputIDs は、internal/input の表の全ての ID（Command.Target.Ref.ID に入る値）で、このパッケージの表を引けることと、
-// このパッケージの表に internal/input に無い ID が無いことを確かめる。
+// すべてのモーションとテキストオブジェクトに、internal/input の既定のキーがある。
+// 逆の向き（既定のキーの指す操作に宣言があること）は、キーマップを作るときの検査（internal/input の spec.resolve）が確かめる。
 //
 // req: FR-03
-func TestLookupInputIDs(t *testing.T) {
-	tests := []struct {
-		table  string
-		lookup func(string) bool
-		names  []string
-	}{
-		{"builtinMotions", func(id string) bool { _, ok := LookupMotion(id); return ok }, MotionNames()},
-		{"builtinTextObjects", func(id string) bool { _, ok := LookupTextObject(id); return ok }, TextObjectNames()},
-	}
-	for _, tt := range tests {
-		ids := map[string]bool{}
-		for keys, id := range inputTable(t, tt.table) {
+func TestDefaultKeys(t *testing.T) {
+	ids := map[string]bool{}
+	for _, list := range inputKeys(t) {
+		for _, id := range list {
 			ids[id] = true
-			if !tt.lookup(id) {
-				t.Errorf("%s: %q (%s) cannot be looked up", tt.table, id, keys)
-			}
 		}
-		if !slices.IsSorted(tt.names) {
-			t.Errorf("names %q are not sorted", tt.names)
+	}
+	for _, m := range Motions() {
+		if !ids[m.ID] {
+			t.Errorf("モーション %s に既定のキーが無い", m.ID)
 		}
-		for _, name := range tt.names {
-			if !ids[name] {
-				t.Errorf("%q is not in internal/input %s", name, tt.table)
-			}
+	}
+	for _, o := range TextObjects() {
+		if !ids[o.ID] {
+			t.Errorf("テキストオブジェクト %s に既定のキーが無い", o.ID)
 		}
 	}
 	if _, ok := LookupMotion("w"); ok {
 		t.Error(`LookupMotion("w") found; the table must use IDs, not keys`)
-	}
-	if _, ok := LookupTextObject("inner-zzz"); ok {
-		t.Error(`LookupTextObject("inner-zzz") found`)
 	}
 }
 
 func TestInvalidRequest(t *testing.T) {
 	b := buffer.New("あい\nb")
 	w, _ := LookupMotion("word-next")
-	iw, _ := LookupTextObject("inner-word")
+	iw, _ := lookupTextObject("inner-word")
 	tests := []Request{
 		{Cursor: buffer.Position{Line: 2}},
 		{Cursor: buffer.Position{Line: -1}},

@@ -8,7 +8,10 @@ import (
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
 	"github.com/piplupflipper/vi-imitation/internal/command/ex"
+	"github.com/piplupflipper/vi-imitation/internal/command/target"
 	"github.com/piplupflipper/vi-imitation/internal/editcmd"
+	"github.com/piplupflipper/vi-imitation/internal/fold"
+	"github.com/piplupflipper/vi-imitation/internal/pattern"
 )
 
 // 表に移した操作は、移す前の表（actions、insertActions、keepsTextActions）に残っていない。
@@ -52,7 +55,10 @@ func TestNewOperations(t *testing.T) {
 		{"オペレーターの実装が 2 つある", []operation{change(lines, func(op *operation) { op.impl.operator = oper }), line}, nil, "does not match"},
 		{"宣言の誤り", []operation{change(view, func(op *operation) { op.Description = "" })}, nil, "no description"},
 		{"ID の重なり", []operation{view, view}, nil, "duplicate ID"},
-		{"実装が無い", []operation{row(inNormal, impl{})}, nil, "no implementation"},
+		{"実装が無い", []operation{row(inNormal, impl{})}, nil, "does not match"},
+		{"モーションに操作の実装", []operation{change(view, func(op *operation) { op.Kind = editcmd.OpMotion })}, nil, "does not match"},
+		{"操作にモーションの実装", []operation{row(inNormal, impl{action: act, motion: target.Motions()[0].Func})}, nil, "does not match"},
+		{"操作にテキストオブジェクトの実装", []operation{row(inNormal, impl{action: act, textObject: target.TextObjects()[0].Func})}, nil, "does not match"},
 		{"実装の種類が違う", []operation{row(inNormal, impl{operator: oper})}, nil, "does not match"},
 		{"オペレーターに操作の実装", []operation{change(line, func(op *operation) { op.impl = impl{action: act} })}, nil, "does not match"},
 		{"インサートモードの実装が無い", []operation{row(inNormal|inInsert, impl{action: act})}, nil, "does not match"},
@@ -121,7 +127,7 @@ func TestOperationTraitsMatch(t *testing.T) {
 		s.Viewport = &fakeViewport{rows: 2}
 		feedKeys(s, prep[op.ID])
 		switch {
-		case op.Modes == inVisual && !s.mode.visual():
+		case (op.Modes == inVisual || op.Kind == editcmd.OpTextObject) && !s.mode.visual():
 			feedKeys(s, "v")
 		case op.Modes == inInsert:
 			feedKeys(s, "i")
@@ -134,12 +140,19 @@ func TestOperationTraitsMatch(t *testing.T) {
 		case op.impl.insert != nil:
 			s.RunInsertAction(op.ID)
 		default:
-			cmd := editcmd.Command{Kind: editcmd.KindAction, Action: ref, Count: 1, Char: 'Q', Mode: op.NextMode}
-			if op.Kind == editcmd.OpOperator {
-				cmd.Kind, cmd.Action, cmd.Operator = editcmd.KindOperator, editcmd.Ref{}, ref
+			cmd := editcmd.Command{Count: 1, Char: 'Q', Mode: op.NextMode}
+			switch op.Kind {
+			case editcmd.OpMotion:
+				cmd.Kind, cmd.Target = editcmd.KindMotion, editcmd.Target{Kind: editcmd.TargetMotion, Ref: ref, Char: 'o', Pattern: "o"}
+			case editcmd.OpTextObject:
+				cmd.Kind, cmd.Target = editcmd.KindMotion, editcmd.Target{Kind: editcmd.TargetTextObject, Ref: ref, Surround: editcmd.Surround{Char: '('}}
+			case editcmd.OpOperator:
+				cmd.Kind, cmd.Operator = editcmd.KindOperator, ref
 				if op.Modes != inVisual {
 					cmd.Target = editcmd.Target{Kind: editcmd.TargetLine}
 				}
+			case editcmd.OpAction:
+				cmd.Kind, cmd.Action = editcmd.KindAction, ref
 			}
 			for _, c := range surrounds[op.ID] {
 				cmd.Surrounds = append(cmd.Surrounds, editcmd.Surround{Char: c})
@@ -171,6 +184,90 @@ func TestOperationTraitsMatch(t *testing.T) {
 			t.Errorf("操作 %s: 編集を禁止したバッファでの誤り = %v, 本文を変えるかインサートモードへ移る = %v", op.ID, err, edited || insert)
 		}
 	}
+}
+
+// モーションと、本文を変えない操作は、宣言したとおりに、ジャンプリストへの記録と、閉じた範囲を開くことを行う。
+// 期待する動作は、宣言でなく、Vim 9.1 の :help jump-motions と、Neovim 0.12.5 の 'foldopen' の既定（検索、%、横の移動、単語と段落の移動、
+// アンドゥで開き、j、k、gg、G で開かない）から決めた一覧である。どの行も閉じた範囲に入れ、操作の後のカーソルの行が閉じたままかを見る。
+//
+// req: FR-467, FR-468
+func TestMotionTraitsMatch(t *testing.T) {
+	jumps := map[string]bool{
+		"file-start": true, "file-end": true, "search-forward": true, "search-backward": true, "search-next": true, "search-prev": true,
+		"match-pair": true, "paragraph-prev": true, "paragraph-next": true,
+	}
+	keepsClosed := map[string]bool{
+		"down": true, "up": true, "display-down": true, "display-up": true, "file-start": true, "file-end": true,
+		"match-pair": true, // 下の本文では、同じ行の括弧へ移る
+	}
+	// opens は、閉じた範囲を開く、対象を取らない操作である。2 行目の操作は、性質でなく、操作の中で開く（範囲を開く操作と、
+	// 範囲の一部の文字を対象にする操作）。
+	opens := map[string]bool{
+		"undo": true, "redo": true, "jump-older": true, "jump-newer": true,
+		"fold-toggle": true, "fold-open": true, "fold-open-recursive": true, "fold-open-all": true, "yank-to-line-end": true, "visual": true,
+	}
+	run := func(op operation, text string) (jumped int, closed bool, err error) {
+		s := setup(t, text)
+		nav := &traitsNav{}
+		s.Navigator = nav
+		s.Viewport = &fakeViewport{rows: 4}
+		feedKeys(s, "xxu") // u と <C-r> が働く状態にする
+		tb := &fold.Table{}
+		n := s.buf.LineCount()
+		var spans []fold.Span
+		for l := 0; l+2 <= n; l += 2 {
+			spans = append(spans, fold.Span{Start: l, End: l + 2})
+		}
+		tb.Set("x", spans, n)
+		tb.CloseAll()
+		s.Folds = func() *fold.Table { return tb }
+		s.lastFind = target.Find{Char: 'o'}
+		s.last.Pattern = pattern.Pattern{Text: "oo"}
+		nav.jumps = 0
+		cmd := editcmd.Command{Kind: editcmd.KindAction, Action: editcmd.Ref{ID: op.ID}, Count: 1, Mode: op.NextMode}
+		if op.Kind == editcmd.OpMotion {
+			cmd = editcmd.Command{Kind: editcmd.KindMotion, Count: 1, Target: editcmd.Target{
+				Kind: editcmd.TargetMotion, Ref: editcmd.Ref{ID: op.ID}, Char: 'o', Pattern: "oo",
+			}}
+		}
+		err = s.Execute(cmd).Err
+		_, closed = tb.ClosedAt(s.Cursor().Line)
+		return nav.jumps, closed, err
+	}
+	const text = "a oo (b) oo c\na oo (b) oo c\na oo (b) oo c\na oo (b) oo c\na oo| (b) oo c\na oo (b) oo c\na oo (b) oo c\na oo (b) oo c"
+	for _, op := range operationRows() {
+		motion := op.Kind == editcmd.OpMotion
+		if !motion && (op.impl.action == nil || op.Traits.Edits != editcmd.EditsNone && !opens[op.ID]) {
+			continue
+		}
+		jumped, closed, err := run(op, text)
+		if motion && err != nil {
+			t.Errorf("モーション %s: %v", op.ID, err)
+		}
+		if want := motion && jumps[op.ID]; jumped > 1 || (jumped == 1) != want {
+			t.Errorf("操作 %s: ジャンプリストへの記録 = %d 回, want %v", op.ID, jumped, want)
+		}
+		if want := motion && keepsClosed[op.ID] || !motion && !opens[op.ID]; closed != want {
+			t.Errorf("操作 %s: 閉じたまま = %v, want %v", op.ID, closed, want)
+		}
+	}
+	// % は、別の行へ移ったときは開く。
+	percent, _ := testOperations.lookup(editcmd.Ref{ID: "match-pair"})
+	if _, closed, err := run(percent, "|((\na\nb\n)"); err != nil || closed {
+		t.Errorf("別の行へ移った %%: 閉じたまま = %v, err = %v", closed, err)
+	}
+}
+
+// traitsNav は、ジャンプリストへの記録を数え、<C-o> と <C-i> の移動を、カーソルの位置へ行う Navigator である。
+type traitsNav struct {
+	recordNav
+	jumps int
+}
+
+func (n *traitsNav) MarkJump(buffer.Position) { n.jumps++ }
+
+func (n *traitsNav) Navigate(a ex.Action, cursor buffer.Position) (buffer.Position, bool, error) {
+	return cursor, a.Kind == ex.ActionJump, nil
 }
 
 // Ex コマンドから呼んだ操作は、キーから呼んだときと同じ実装で動き、同じ行のほかの Ex コマンドの動作と、打った順に並ぶ。

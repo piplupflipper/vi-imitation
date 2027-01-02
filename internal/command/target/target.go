@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 
 	"github.com/piplupflipper/vi-imitation/internal/buffer"
@@ -264,123 +263,6 @@ var ErrNoTarget = errors.New("target: no target")
 
 // ErrInvalidRequest は、Request の Cursor がバッファの中の文字の境界を指していないか、Count が負であることを表す。
 var ErrInvalidRequest = errors.New("target: invalid request")
-
-// motions は、モーションの ID と、それを解決する関数の表である。
-// ID は internal/input の本体の操作の表（builtin.go）の ID と同じで、Command.Target.Ref.ID でそのまま引ける。
-// 1 つのモーションを 1 つの関数にし、対象の増減はこの表の行の増減で行う。
-//
-// req: FR-03
-var motions = map[string]MotionFunc{
-	"left":                left,                   // h
-	"right":               right,                  // l
-	"down":                down,                   // j
-	"up":                  up,                     // k
-	"display-down":        displayVertical(true),  // gj
-	"display-up":          displayVertical(false), // gk
-	"word-next":           wordForward(false),     // w
-	"bigword-next":        wordForward(true),      // W
-	"word-prev":           wordBackward(false),    // b
-	"bigword-prev":        wordBackward(true),     // B
-	"word-end":            wordEnd(false),         // e
-	"bigword-end":         wordEnd(true),          // E
-	"line-start":          lineStart,              // 0
-	"line-first-nonblank": firstNonBlank,          // ^
-	"line-end":            lineEnd,                // $
-	"file-start":          gotoLine(false),        // gg
-	"file-end":            gotoLine(true),         // G
-	"find-forward":        findChar(false, false), // f
-	"find-backward":       findChar(true, false),  // F
-	"till-forward":        findChar(false, true),  // t
-	"till-backward":       findChar(true, true),   // T
-	"find-repeat":         repeatFind(false),      // ;
-	"find-repeat-reverse": repeatFind(true),       // ,
-	"match-pair":          percent,                // %
-	"paragraph-prev":      paragraph(false),       // {
-	"paragraph-next":      paragraph(true),        // }
-	"search-forward":      searchMotion(false),    // /
-	"search-backward":     searchMotion(true),     // ?
-	"search-next":         searchRepeat(false),    // n
-	"search-prev":         searchRepeat(true),     // N
-}
-
-// textObjects は、テキストオブジェクトの ID と、それを解決する関数の表である。
-// ID は motions と同じく internal/input の表の ID である。
-// Vim の別名（iB、aB、i)、a] など）は、キーの側（internal/input の表）で同じ ID に割り当てる。
-//
-// req: FR-03
-var textObjects = map[string]TextObjectFunc{
-	"inner-word":         word(false, false),     // iw
-	"a-word":             word(true, false),      // aw
-	"inner-bigword":      word(false, true),      // iW
-	"a-bigword":          word(true, true),       // aW
-	"inner-double-quote": quote(false, '"'),      // i"
-	"a-double-quote":     quote(true, '"'),       // a"
-	"inner-single-quote": quote(false, '\''),     // i'
-	"a-single-quote":     quote(true, '\''),      // a'
-	"inner-paren":        block(false, '(', ')'), // i( i)
-	"a-paren":            block(true, '(', ')'),  // a( a)
-	"inner-bracket":      block(false, '[', ']'), // i[ i]
-	"a-bracket":          block(true, '[', ']'),  // a[ a]
-	"inner-brace":        block(false, '{', '}'), // i{ i} iB
-	"a-brace":            block(true, '{', '}'),  // a{ a} aB
-	"inner-paragraph":    paragraphObject(false), // ip
-	"a-paragraph":        paragraphObject(true),  // ap
-	"commented-lines":    commentedLines,         // オペレーターの後の gc
-	// 囲み（surround.go）。ビジュアルモードでは、選択を外へ広げるので、実行の側が SurroundObject を直に呼ぶ。
-	"inner-surround-auto": surroundObject(false, true),  // ib
-	"a-surround-auto":     surroundObject(true, true),   // ab
-	"inner-surround":      surroundObject(false, false), // is
-	"a-surround":          surroundObject(true, false),  // as
-}
-
-// LookupMotion は、ID が name のモーションを返す。
-// 返す関数は、Request を確かめてから解決し、正しくなければ ErrInvalidRequest を返す。
-func LookupMotion(name string) (MotionFunc, bool) {
-	f, ok := motions[name]
-	if !ok {
-		return nil, false
-	}
-	return func(b *buffer.Buffer, req Request) (Result, error) {
-		if err := validate(b, req); err != nil {
-			return Result{}, err
-		}
-		return f(b, req)
-	}, true
-}
-
-// LookupTextObject は、ID が name のテキストオブジェクトを返す。
-// 返す関数は、Request を確かめてから解決し、正しくなければ ErrInvalidRequest を返す。
-func LookupTextObject(name string) (TextObjectFunc, bool) {
-	f, ok := textObjects[name]
-	if !ok {
-		return nil, false
-	}
-	return func(b *buffer.Buffer, req Request) (Span, error) {
-		if err := validate(b, req); err != nil {
-			return Span{}, err
-		}
-		return f(b, req)
-	}, true
-}
-
-// MotionNames は、表にあるモーションの ID を並べ替えて返す。
-func MotionNames() []string {
-	return sortedKeys(motions)
-}
-
-// TextObjectNames は、表にあるテキストオブジェクトの ID を並べ替えて返す。
-func TextObjectNames() []string {
-	return sortedKeys(textObjects)
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
-}
 
 // validate は、Cursor がバッファの中の文字の境界を指し、Count が負でないことを確かめる。
 func validate(b *buffer.Buffer, req Request) error {

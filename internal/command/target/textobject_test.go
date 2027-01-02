@@ -143,7 +143,7 @@ var textObjectTests = []textObjectCase{
 func TestTextObjects(t *testing.T) {
 	for _, tt := range textObjectTests {
 		b, cur := parse(t, tt.text)
-		f, ok := LookupTextObject(textObjectID(t, tt.obj))
+		f, ok := lookupTextObject(textObjectID(t, tt.obj))
 		if !ok {
 			t.Fatalf("text object %q not found", tt.obj)
 		}
@@ -170,7 +170,7 @@ func TestTextObjects(t *testing.T) {
 func TestTextObjectAdjust(t *testing.T) {
 	// i{ の範囲をオペレーターに渡すと、括弧の行を残して中の行だけを行単位で扱う。
 	b, cur := parse(t, "f {\n  a|b\n  c\n}")
-	f, _ := LookupTextObject("inner-brace")
+	f, _ := lookupTextObject("inner-brace")
 	span, err := f(b, Request{Cursor: cur})
 	if err != nil {
 		t.Fatal(err)

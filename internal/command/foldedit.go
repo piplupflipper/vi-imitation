@@ -25,17 +25,6 @@ import (
 // Neovim は、文字単位の対象も閉じた範囲の全体に広げる（閉じた関数の上の x が関数を消す）。ほかに変えた所は docs/vim-differences.md にある。
 // 変えたのは、Neovim の動きでは、見えていない行だけか、色の付いた行と違う行が書き換わる所である。
 
-// foldKeepMotions は、着いた先の閉じた範囲を開かない本体のモーションである。
-var foldKeepMotions = map[string]bool{
-	"down": true, "up": true, "display-down": true, "display-up": true, "file-start": true, "file-end": true,
-}
-
-// foldOpenActions は、カーソルのある閉じた範囲を開く、対象を取らない本体の操作である。
-// インサートモードへ移る操作はモードで（settleFold）、1 文字の編集（x など）は編集の前に（openCursorFold）開くので、ここには無い。
-var foldOpenActions = map[string]bool{
-	"undo": true, "redo": true, "jump-older": true, "jump-newer": true,
-}
-
 // foldLineOperators は、対象の行の全体に働く本体のオペレーターである。文字単位の対象でも、閉じた範囲の全体に広げる。
 var foldLineOperators = map[string]bool{
 	"indent": true, "dedent": true, "comment": true, "join": true, "join-keep-spaces": true,
@@ -47,25 +36,33 @@ func lineOperator(cmd editcmd.Command) bool {
 }
 
 // opensFold は、成り立った操作 cmd が、カーソルのある閉じた範囲を開くかを返す。before は、操作の前のカーソルである。
-// % は、Neovim と同じく、別の行へ移ったときだけ開く。
+// 本体のモーションと対象を取らない操作では、性質 editcmd.Traits.Fold で決める。拡張機能のモーションは、いつも開く。
+//
+// インサートモードへ移る操作はモードで（settleFold）、1 文字の編集（x など）は編集の前に（openCursorFold）開くので、性質は FoldKeep である。
 //
 // req: FR-468
 func (s *State) opensFold(cmd editcmd.Command, before buffer.Position) bool {
+	var ref editcmd.Ref
 	switch cmd.Kind {
 	case editcmd.KindMotion:
-		switch t := cmd.Target; {
-		case t.Kind != editcmd.TargetMotion:
+		if cmd.Target.Kind != editcmd.TargetMotion {
 			return false
-		case !t.Ref.Builtin():
+		}
+		if ref = cmd.Target.Ref; !ref.Builtin() {
 			return true
-		case t.Ref.ID == "match-pair":
-			return s.cursor.Line != before.Line
-		default:
-			return !foldKeepMotions[t.Ref.ID]
 		}
 	case editcmd.KindAction:
-		return cmd.Action.Builtin() && foldOpenActions[cmd.Action.ID]
+		ref = cmd.Action
 	case editcmd.KindOperator, editcmd.KindRecordStart, editcmd.KindRecordStop, editcmd.KindPlay, editcmd.KindRepeat:
+		return false
+	}
+	op, _ := s.ops.lookup(ref)
+	switch op.Traits.Fold {
+	case editcmd.FoldKeep:
+	case editcmd.FoldOpen:
+		return true
+	case editcmd.FoldOpenOnLineChange: // % は、Neovim と同じく、別の行へ移ったときだけ開く
+		return s.cursor.Line != before.Line
 	}
 	return false
 }
