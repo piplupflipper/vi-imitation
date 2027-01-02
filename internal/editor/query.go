@@ -598,7 +598,7 @@ func (x *extQuery) Action(ref editcmd.Ref, b *buffer.Buffer, q command.ActionQue
 	if tx, done, err := x.helpListAction(ref, b, q, info); done {
 		return tx, err
 	}
-	if done, err := x.e.helpAction(x.bs, ref, q.Text); done {
+	if done, err := x.e.here().helpAction(x.bs, ref, q.Text); done {
 		return buffer.Transaction{BaseVersion: b.Version()}, err
 	}
 	if x.e.previewScrollAction(x.bs, ref, count(q.Count, q.CountGiven)) {

@@ -31,7 +31,7 @@ func (e session) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word st
 			return c.Kind == ext.ViewFinder && c.Text == word && strings.HasPrefix(c.Title, helpListTitle)
 		},
 		opened: func(f *floatState) { f.helpBack = back },
-		fallback: func(err error) error {
+		fallback: func(e session, err error) error {
 			e.noteHelpListFailed(word, err)
 			return e.openHelp(word)
 		},
@@ -41,7 +41,7 @@ func (e session) startHelpWait(bs *bufferState, b *buffer.Buffer, owner, word st
 	})
 }
 
-// helpTrail は、読み込んでいる client がヘルプの窓を出していれば、一覧から選んだ後に戻れるように、見ていたところの並びを返す。
+// helpTrail は、対象の client がヘルプの窓を出していれば、一覧から選んだ後に戻れるように、見ていたところの並びを返す。
 func (e session) helpTrail() []helpVisit {
 	f := e.helpFloat()
 	if f == nil {

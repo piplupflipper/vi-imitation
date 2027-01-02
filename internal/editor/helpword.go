@@ -22,15 +22,14 @@ import (
 // 1 語の説明（FR-459。基本設計 7.2 の「語の説明」）を、キーの登録、Ex コマンドの表、設定の表、操作の表、拡張機能の宣言と、
 // docs/usage.md の表から作る処理。
 //
-// 使い方: Editor.helpPage に語を渡すと、説明（helpPage）が返る。窓の幅に合わせた行にするのは helpPage.layout（helpview.go）、
-// 窓に出すのは Editor.openHelp（helpnav.go）である。helpPage と layout は窓に触らないので、窓の外（一覧のプレビュー）からも使える。
+// 使い方: session.helpPage に語を渡すと、説明（helpPage）が返る。窓の幅に合わせた行にするのは helpPage.layout（helpview.go）、
+// 窓に出すのは session.openHelp（helpnav.go）である。helpPage と layout は窓に触らないので、窓の外（一覧のプレビュー）からも使える。
 //
-// 材料（helpSource）は、起動した後に変わらないので、初めて使うときに 1 回だけ作る。設定の今の値だけは、説明を作るたびに読む。
-// 材料（helpSource）は Editor を持たず、要る値を、作るときに helpInput で受け取る。ただし、設定の今の値は、説明を作るたびに、
-// 関数 helpInput.optionValue を通して Editor の編集の状態から読む。このため、説明を作る処理（helpSource.entries など）は、
-// イベントループの goroutine からだけ呼ぶ（基本設計 2.1「並行処理の方針」）。
+// 材料（helpSource）は、起動した後に変わらず、どの client でも同じなので、初めて使うときに 1 回だけ作る。
+// 材料は Editor を持たず、要る値を、作るときに helpInput で受け取る。設定の今の値だけは、client のカーソルのあるタブで違うので、
+// 材料に持たせず、説明を作る処理（helpSource.entries）が、値を返す関数を引数で受ける。
 
-// helpInput は、語の説明の材料を作るのに要る、本体の値である（newHelpSource）。optionValue が返す値のほかは、起動した後に変わらない。
+// helpInput は、語の説明の材料を作るのに要る、本体の値である（newHelpSource）。どれも、起動した後に変わらず、client に依らない。
 type helpInput struct {
 	// text は、使い方の文書である（Editor.helpText）。
 	text string
@@ -43,10 +42,6 @@ type helpInput struct {
 	exCommands map[string]string
 	aliases    *ex.Aliases
 	helpKeymap
-	// optionValue は、設定の項目の今の値を返す。説明を作るたびに呼ぶ。実体は Editor.helpOptionValue で、呼ぶたびに、
-	// エディタ全体の設定の値（Editor.options）か、カーソルのあるタブの設定の値を読む。どちらも排他制御の無い編集の状態なので、
-	// イベントループの goroutine からだけ呼べる（基本設計 2.1「並行処理の方針」）。
-	optionValue func(option.Def) option.Value
 }
 
 // helpKeymap は、キーの列の表記を読むのに要る値である。
@@ -61,8 +56,6 @@ type helpKeymap struct {
 // helpSource は、語の説明の材料である。
 type helpSource struct {
 	helpKeymap
-	// optionValue は、設定の項目の今の値を返す。イベントループの goroutine からだけ呼べる（helpInput.optionValue）。
-	optionValue func(option.Def) option.Value
 
 	usage *helpDoc
 	docs  map[string]*helpDoc
@@ -133,13 +126,13 @@ func (e *Editor) helpSource() *helpSource {
 		e.help.source = newHelpSource(helpInput{
 			text: e.helpText(), rows: e.keyRows("", nil), commands: e.listCommands(),
 			manifests: manifests, exCommands: e.exCommands, aliases: e.aliases,
-			helpKeymap: helpKeymap{keymap: e.keymap, leader: e.leader, effects: e.keyEffects()}, optionValue: e.helpOptionValue,
+			helpKeymap: helpKeymap{keymap: e.keymap, leader: e.leader, effects: e.keyEffects()},
 		})
 	}
 	return e.help.source
 }
 
-// helpOptionValue は、設定の項目 d の今の値を返す。範囲がバッファごとの項目では、カーソルのあるタブのものである。
+// helpOptionValue は、設定の項目 d の今の値を返す。範囲がバッファごとの項目では、対象の client の選んでいるタブのものである。
 func (e session) helpOptionValue(d option.Def) option.Value {
 	if d.Scope != option.ScopeBuffer {
 		return e.options.Get(d.Name)
@@ -153,8 +146,8 @@ func (e session) helpOptionValue(d option.Def) option.Value {
 // newHelpSource は、本体の値 in から、語の説明の材料を作る。
 func newHelpSource(in helpInput) *helpSource {
 	s := &helpSource{
-		helpKeymap: in.helpKeymap, optionValue: in.optionValue,
-		usage: newHelpDoc(usagePath, in.text), docs: map[string]*helpDoc{},
+		helpKeymap: in.helpKeymap,
+		usage:      newHelpDoc(usagePath, in.text), docs: map[string]*helpDoc{},
 		keys: map[string][]keyRow{}, next: map[string][]string{}, chars: map[editcmd.Ref]bool{}, vimOptions: map[string][]string{},
 		defaults: map[string][]string{},
 	}
@@ -471,13 +464,15 @@ func (s *helpSource) normalizeKey(word string) string {
 }
 
 // helpEntries は、語 word の説明を、本体の材料から作って返す（helpSource.entries）。
-func (e session) helpEntries(word string) []helpEntry { return e.helpSource().entries(word) }
+func (e session) helpEntries(word string) []helpEntry {
+	return e.helpSource().entries(word, e.helpOptionValue)
+}
 
 // entries は、語 word の説明を、キー、設定、コマンド、操作の順に返す（Vim の :help と同じく、: の無い語はまずキーとして引く）。
-// 語の一覧に無ければ空を返す。
+// 語の一覧に無ければ空を返す。optionValue は、設定の項目の今の値を返す関数で、材料には残さない。
 //
 // req: FR-456, FR-459
-func (s *helpSource) entries(word string) []helpEntry {
+func (s *helpSource) entries(word string, optionValue func(option.Def) option.Value) []helpEntry {
 	if len(word) > 1 && strings.HasPrefix(word, ":") {
 		if c, ok := s.typedCommand(word); ok {
 			return []helpEntry{s.commandEntry(c)}
@@ -494,7 +489,7 @@ func (s *helpSource) entries(word string) []helpEntry {
 		name = canon
 	}
 	if d, ok := option.Lookup(name); ok {
-		out = append(out, s.optionEntry(d))
+		out = append(out, s.optionEntry(d, optionValue(d)))
 	}
 	if slices.Contains(config.TopLevelNames(), name) {
 		out = append(out, s.settingEntry(name))
@@ -933,8 +928,16 @@ func (s *helpSource) commandEntry(c helpCommand) helpEntry {
 	return h
 }
 
-// optionEntry は、設定の項目 d の説明を作る。今の値は、カーソルのあるタブのものである。
-func (s *helpSource) optionEntry(d option.Def) helpEntry {
+// optionDesc は、設定の項目 d の 1 行の説明と、それに続く補足の文を、文書の表の行から返す。
+func (s *helpSource) optionDesc(d option.Def) (desc string, note []string) {
+	if ss := helpSentences(s.optionRows[d.Name].text); len(ss) > 0 {
+		return ss[0], ss[1:]
+	}
+	return "設定の項目", nil
+}
+
+// optionEntry は、今の値が now の、設定の項目 d の説明を作る。
+func (s *helpSource) optionEntry(d option.Def, now option.Value) helpEntry {
 	typ, scope := "真偽", "エディタ全体"
 	switch d.Type {
 	case option.Int:
@@ -946,19 +949,15 @@ func (s *helpSource) optionEntry(d option.Def) helpEntry {
 	if d.Scope == option.ScopeBuffer {
 		scope = "バッファごと"
 	}
-	h := helpEntry{name: d.Name, kind: fmt.Sprintf("設定（%s、%s）", typ, scope), desc: "設定の項目"}
-	row := s.optionRows[d.Name]
-	var note []string
-	if ss := helpSentences(row.text); len(ss) > 0 {
-		h.desc, note = ss[0], ss[1:]
-	}
+	desc, note := s.optionDesc(d)
+	h := helpEntry{name: d.Name, kind: fmt.Sprintf("設定（%s、%s）", typ, scope), desc: desc}
 	value := func(v option.Value) string {
 		if v.String() == "" {
 			return "（空）"
 		}
 		return code(v.String())
 	}
-	h.add("今の値", value(s.optionValue(d)))
+	h.add("今の値", value(now))
 	if !d.Detected {
 		h.add("既定値", value(d.Default))
 	}
@@ -991,7 +990,7 @@ func (s *helpSource) optionEntry(d option.Def) helpEntry {
 	}
 	h.add("補足", note...)
 	h.addItems("関連", helpWords(s.related(d.Name, d.Name, keyRow{})))
-	h.addItems("詳しく", s.sections(row.text, d.Name))
+	h.addItems("詳しく", s.sections(s.optionRows[d.Name].text, d.Name))
 	return h
 }
 
@@ -1481,7 +1480,8 @@ func (e *Editor) listHelpWords() []ext.ListHelpWord {
 		add(":"+c.Name, ext.HelpKindCommand, s.commandEntry(c).desc)
 	}
 	for _, d := range option.Defs() {
-		add(d.Name, ext.HelpKindOption, s.optionEntry(d).desc)
+		desc, _ := s.optionDesc(d)
+		add(d.Name, ext.HelpKindOption, desc)
 	}
 	for _, n := range config.TopLevelNames() {
 		add(n, ext.HelpKindOption, s.settingEntry(n).desc)

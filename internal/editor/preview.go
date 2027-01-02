@@ -266,7 +266,7 @@ func (e *Editor) syncPreview(f *floatState) {
 	if shown {
 		pv = cursorPreview(f)
 	}
-	e.noteListShown(f, shown)
+	e.here().noteListShown(f, shown)
 	want := e.floatPreviewKey(f, pv)
 	if p.loading && want == p.pending {
 		return

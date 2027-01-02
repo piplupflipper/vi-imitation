@@ -226,9 +226,9 @@ func (e session) pageOf(ref helpRef) (*helpPage, bool) {
 	return &helpPage{ref: ref, title: d.title(i), doc: d, from: from, to: to}, true
 }
 
-// helpFloat は、読み込んでいる client がフォーカスを入れて出しているヘルプの窓を返す。無ければ nil である。
+// helpFloat は、対象の client がフォーカスを入れて出しているヘルプの窓を返す。無ければ nil である。
 func (e session) helpFloat() *floatState {
-	if f := e.float; f != nil && f.help != nil && f.focused && e.cur == f.bs {
+	if f := e.float; f != nil && f.help != nil && f.focused && e.keyView() == f.bs {
 		return f
 	}
 	return nil
@@ -302,7 +302,7 @@ func helpLineOf(lines []helpLine, source int) int {
 	return max(len(lines)-1, 0)
 }
 
-// syncHelp は、読み込んでいる client のヘルプの窓の幅が変わっていれば（端末の大きさが変わった、端末多重化ソフトのポップアップが
+// syncHelp は、対象の client のヘルプの窓の幅が変わっていれば（端末の大きさが変わった、端末多重化ソフトのポップアップが
 // 開いた）、中身を新しい幅で作り直す。カーソルは、同じリンクか、同じ内容の行に置き直す。描く前に呼ぶ。
 func (e session) syncHelp() {
 	f := e.float

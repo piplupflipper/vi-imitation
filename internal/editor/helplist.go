@@ -44,12 +44,12 @@ func (x *extQuery) helpListAction(ref editcmd.Ref, b *buffer.Buffer, q command.A
 	}
 	word := strings.TrimSpace(q.Text)
 	owner, ok := x.e.exCommands[finderHelpCommand]
-	if !ok || !x.e.wantsHelpList(word) {
+	if !ok || !x.e.here().wantsHelpList(word) {
 		return tx, false, nil
 	}
 	if !info.Replaying {
-		if err = x.e.startHelpWait(x.bs, b, owner, word, q.Cursor); err != nil {
-			x.e.noteHelpListFailed(word, err)
+		if err = x.e.here().startHelpWait(x.bs, b, owner, word, q.Cursor); err != nil {
+			x.e.here().noteHelpListFailed(word, err)
 			return tx, false, nil
 		}
 		return buffer.Transaction{BaseVersion: b.Version()}, true, nil
@@ -58,7 +58,7 @@ func (x *extQuery) helpListAction(ref editcmd.Ref, b *buffer.Buffer, q command.A
 		Buffer: x.bs.id, Version: ext.Version(b.Version()), ID: finderHelpCommand,
 		Cursor: toExtPos(q.Cursor), Args: commandArgs(command.ActionQuery{Text: word}), Sync: true,
 	}
-	back := x.e.helpTrail()
+	back := x.e.here().helpTrail()
 	tx, err = x.invokeResult(editcmd.Ref{ID: finderHelpCommand, Extension: owner}, ext.MethodCommandExecute, p, b, q, info)
 	switch {
 	case errors.Is(err, command.ErrQueryPending):
@@ -69,7 +69,7 @@ func (x *extQuery) helpListAction(ref editcmd.Ref, b *buffer.Buffer, q command.A
 	case err == nil:
 		err = errors.New("拡張機能が一覧を開きませんでした")
 	}
-	x.e.noteHelpListFailed(word, err)
+	x.e.here().noteHelpListFailed(word, err)
 	return buffer.Transaction{}, false, nil
 }
 

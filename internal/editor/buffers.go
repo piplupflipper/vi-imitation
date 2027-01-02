@@ -63,29 +63,29 @@ func (e *Editor) markJumpAt(bs *bufferState, p buffer.Position) {
 }
 
 // cleanupJumps は、同じバッファの同じ行の項目を、新しいものだけを残して消し、指す位置を同じ項目に保つ（Vim 9.1 の cleanup_jumplist）。
-func (e *Editor) cleanupJumps() {
+func (v *viewFields) cleanupJumps() {
 	to := 0
-	n := len(e.jumps)
+	n := len(v.jumps)
 	for from := range n {
-		if e.jumpIdx == from {
-			e.jumpIdx = to
+		if v.jumpIdx == from {
+			v.jumpIdx = to
 		}
 		dup := false
-		for _, later := range e.jumps[from+1:] {
-			if later.buf == e.jumps[from].buf && later.pos.Line == e.jumps[from].pos.Line {
+		for _, later := range v.jumps[from+1:] {
+			if later.buf == v.jumps[from].buf && later.pos.Line == v.jumps[from].pos.Line {
 				dup = true
 				break
 			}
 		}
 		if !dup {
-			e.jumps[to] = e.jumps[from]
+			v.jumps[to] = v.jumps[from]
 			to++
 		}
 	}
-	if e.jumpIdx == n {
-		e.jumpIdx = to
+	if v.jumpIdx == n {
+		v.jumpIdx = to
 	}
-	e.jumps = e.jumps[:to]
+	v.jumps = v.jumps[:to]
 }
 
 // jumpListText は、:jumps の一覧を、Vim 9.1 と同じ形の行を改行でつないで返す。先に整理する（cleanupJumps）。

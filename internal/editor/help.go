@@ -93,7 +93,7 @@ func (e session) helpAction(bs *bufferState, ref editcmd.Ref, text string) (bool
 	default:
 		return false, nil
 	}
-	if err == nil && e.cur != bs {
+	if err == nil && e.keyView() != bs {
 		err = command.ErrBufferSwitched
 	}
 	return true, err
@@ -421,7 +421,7 @@ func (e session) openKeyList(group string, prefix []editcmd.Key) error {
 	f := &floatState{floatContent: &floatContent{kind: floatList}, title: head, scratch: true, center: true, focused: true, closeOnQ: true}
 	f.bs = e.newPopupBuffer(keyListTitle, strings.Join(lines, "\n"), "", true)
 	f.rows = make([]floatRow, len(lines))
-	f.onSelect = func(i int) {
+	f.onSelect = func(e session, i int) {
 		if at[i] != nil {
 			e.selectKeyRow(*at[i])
 		}

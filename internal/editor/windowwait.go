@@ -89,8 +89,8 @@ type windowWait struct {
 	// opened は、開いた窓 f に、この待ちが持つものを引き継ぐ。
 	opened func(f *floatState)
 	// fallback は、窓を出せない理由 err を受けて、代わりの窓を出すか、利用者に知らせる誤りを返す。理由を拡張機能が知らせているなら
-	// command.ErrFailed を返す。
-	fallback func(err error) error
+	// command.ErrFailed を返す。e は、待っている client（c）を対象にする。
+	fallback func(e session, err error) error
 	// from は、コマンドを打ったポップアップかペインの部品である。タブの中で打ったなら nil である（passKeys）。
 	// comp は、そのときの部品の client である。本体が画面の中に描く部品とタブでは nil である。
 	from *floatState
@@ -365,7 +365,7 @@ func (e *Editor) failWindowWait(w *windowWait, err error) {
 		return
 	}
 	e.useClient(c)
-	if err = w.fallback(err); err != nil {
+	if err = w.fallback(e.here(), err); err != nil {
 		window, follow := "", true
 		if w.token != "" {
 			window, follow = w.ext, !late && e.openedSince(w) == nil

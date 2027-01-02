@@ -213,8 +213,9 @@ type floatState struct {
 	peek *ext.EditorOpenParams
 	// ext と view は、拡張機能の popup/open で開いたポップアップの、持ち主の拡張機能の ID とポップアップの ID である。
 	ext string
-	// onSelect は、本体が出した一覧（キーの一覧）で、行 row を選んだときに呼ぶ関数である。nil なら拡張機能へ view/select を送る。
-	onSelect func(row int)
+	// onSelect は、本体が出した一覧（キーの一覧）で、行 row を選んだときに呼ぶ関数である。e は、選んだ client を対象にする。
+	// nil なら拡張機能へ view/select を送る。
+	onSelect func(e session, row int)
 	// pending は、contributes.popupKeys のキーの列の途中まで打ったキーである。
 	pending []editcmd.Key
 	// count は、子を切り替える action の popupKeys のために預かった回数の数字（3<Tab> の 3）である（popupKey）。

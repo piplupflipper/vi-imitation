@@ -578,7 +578,7 @@ func TestMissingSplitCommandHelp(t *testing.T) {
 	h := start(t, Config{})
 	for _, word := range []string{":split", ":sp", ":vsplit", ":vs", ":new", ":vnew", ":vne"} {
 		h.e.do(func() {
-			p, ok := h.e.helpPage(word)
+			p, ok := h.e.here().helpPage(word)
 			if !ok {
 				t.Errorf(":help %s のページが無い", word)
 				return

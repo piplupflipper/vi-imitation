@@ -74,7 +74,7 @@ func (x *extQuery) awaitWindow(ref editcmd.Ref, w *windowWait, what, method stri
 	e, bs := x.e, x.bs
 	e.syncChanges(bs, bs.state.PendingChanges())
 	w.ext, w.notice = ref.Extension, fmt.Sprintf("%s の%sを待っています（<Esc> でやめる）", ref.ID, what)
-	w.fallback = func(err error) error {
+	w.fallback = func(_ session, err error) error {
 		switch {
 		case errors.Is(err, exthost.ErrTimeout):
 			return fmt.Errorf("拡張機能 %s の %s の%sが、%s 待っても出ませんでした", ref.Extension, ref.ID, what, e.windowTimeout())
@@ -88,7 +88,7 @@ func (x *extQuery) awaitWindow(ref editcmd.Ref, w *windowWait, what, method stri
 	}
 	if err := e.startWindowWait(w, method, params); err != nil {
 		// 拡張機能が動いていない。理由はここで知らせるので、呼び出し側には、知らせない失敗として返す。
-		e.dropForWindow(w, ref.Extension, w.fallback(err), true)
+		e.dropForWindow(w, ref.Extension, w.fallback(e.here(), err), true)
 		return command.ErrFailed
 	}
 	return nil

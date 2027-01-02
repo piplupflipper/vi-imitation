@@ -52,29 +52,29 @@ func (e *Editor) selectsSync(id string) bool {
 //
 // req: FR-19, FR-106
 func (e session) startSelectReplay(f *floatState) error {
-	c := e.view
+	c, ed := e.view, e.Editor // タイマーには、session でなく *Editor と client を持たせる（session の説明）
 	e.tagSeq++
 	w := &replayWait{
-		tag: queryTag(e.tagSeq), bs: e.cur, ref: editcmd.Ref{Extension: f.ext, ID: ext.MethodViewSelectSync},
+		tag: queryTag(e.tagSeq), bs: e.keyView(), ref: editcmd.Ref{Extension: f.ext, ID: ext.MethodViewSelectSync},
 		key: true, float: f, selecting: true,
 	}
 	e.startReplayWait(w)
 	timeout := e.replayTimeout()
 	w.stopTimer = e.afterFunc(timeout, func() {
-		e.later(func() {
+		ed.later(func() {
 			if c.replay != w || w.q != nil {
 				return
 			}
 			// 待つ間に打ったキーは、止めた後に開いたままのファインダーの入力の行へ入らないように捨てる（<C-c> で止めたときに、
 			// <C-c> より前の先打ちを捨てるのと同じ）。
-			e.keys.drop(c)
-			e.finishSelectWait(c, w, fmt.Errorf("再生の途中で拡張機能 %s のファインダーの一覧を %s 待ったので、再生を止めました", f.ext, timeout))
+			ed.keys.drop(c)
+			ed.finishSelectWait(c, w, fmt.Errorf("再生の途中で拡張機能 %s のファインダーの一覧を %s 待ったので、再生を止めました", f.ext, timeout))
 		})
 	})
 	return command.ErrQueryPending
 }
 
-// selectWaitOf は、読み込んでいる client が、ファインダー f の <CR> の待ちで、まだ view/selectSync を送っていなければ、その待ちを返す。
+// selectWaitOf は、対象の client が、ファインダー f の <CR> の待ちで、まだ view/selectSync を送っていなければ、その待ちを返す。
 func (e session) selectWaitOf(f *floatState) *replayWait {
 	if c := e.view; c != nil {
 		if w := c.replay; w != nil && w.selecting && w.float == f && w.params == nil {
@@ -138,6 +138,8 @@ func (e session) sendSelectReplay(w *replayWait, f *floatState, p ext.ViewSelect
 
 // finishSelectWait は、view/selectSync を送る前の待ち w を、誤り err で終える（期限、<C-c>、ファインダーが閉じた、送れなかった）。
 // 再生はその位置で止まり、keyReplayAnswered が err を知らせる（<C-c> なら中断として）。w が c の待ちでなくなっていれば何もしない。
+//
+// 期限と <C-c> では、c を読み込まずに呼ぶ。c は、続きの処理（replayAnswered）が、画面の状態を読む前に読み込む。
 func (e *Editor) finishSelectWait(c *clientView, w *replayWait, err error) {
 	if c.replay != w || w.q != nil {
 		return
@@ -158,7 +160,7 @@ func (e session) selectClosed(f *floatState) {
 		return
 	}
 	// 閉じたので、続き（ここでは止めること）はカーソルのあるバッファで行う。
-	w.bs = e.cur
+	w.bs = e.keyView()
 	e.finishSelectWait(e.view, w, fmt.Errorf("拡張機能 %s のファインダーが、選ぶ前に閉じたので、再生を止めました", f.ext))
 }
 
@@ -247,7 +249,7 @@ func (e *Editor) selectAnswerErr(w *replayWait, rerr error) error {
 	return errExtension(w.ref, rerr)
 }
 
-// selectWaitFor は、読み込んでいる client の待ちが、拡張機能 extID への view/selectSync の応答の待ちかを返す。
+// selectWaitFor は、対象の client の待ちが、拡張機能 extID への view/selectSync の応答の待ちかを返す。
 // その拡張機能が、選んだ項目への処理として送る editor/execute は、待っている間でも受け付ける（editorExecuteRequest）。
 func (e session) selectWaitFor(extID string) bool {
 	c := e.view

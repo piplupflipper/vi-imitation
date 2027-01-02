@@ -52,7 +52,7 @@ func (e *Editor) finderUpdate(f *floatState, p ext.ViewUpdateParams) {
 	// ただし再生中の <CR>（finderreplay.go）は、拡張機能が足し終えた（Loading が偽の）一覧で選び、空なら空の項目で選ぶ。
 	// 記録のときの空の一覧の <CR> と同じく、閉じるかどうかは拡張機能が決める（#676）。足している途中の一覧では、空でなくても選ばない。
 	ready := len(f.rows) > 0
-	if e.selectWaitOf(f) != nil {
+	if e.here().selectWaitOf(f) != nil {
 		ready = !f.listLoading
 	}
 	if f.pendingSelect && f.listSeq >= f.inputSeq && ready {

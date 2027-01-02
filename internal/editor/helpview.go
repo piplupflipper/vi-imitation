@@ -46,7 +46,7 @@ type helpPage struct {
 // helpLink は、画面の行の中の、開けるもの 1 つの範囲（バイトの位置）である。
 type helpLink struct {
 	start, end int
-	// ref は、行き先である。md があれば、文書に書いてあったリンクなので、開くときに行き先を解く（Editor.followHelp）。
+	// ref は、行き先である。md があれば、文書に書いてあったリンクなので、開くときに行き先を解く（session.followHelp）。
 	ref helpRef
 	md  *ui.MarkdownLink
 	// cont は、前の行から折り返して続くリンクの続きであることを表す。次のリンクへ移るとき（<Tab>）に止まらない。
